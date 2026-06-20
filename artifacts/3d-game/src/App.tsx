@@ -546,9 +546,9 @@ function Astronaut({
     groupRef.current.quaternion.copy(quat);
   });
 
-  const suitWhite: [string, number, number] = ["#e8eef4", 0.25, 0.65];
-  const suitGray:  [string, number, number] = ["#c5cdd6", 0.3,  0.6];
-  const goldVisor: [string, number, number] = ["#c8900a", 1.0,  0.05];
+  const suitWhite: [string, number, number] = ["#dce8f5", 0.15, 0.7];
+  const suitGray:  [string, number, number] = ["#a8b8c8", 0.25, 0.65];
+  const goldVisor: [string, number, number] = ["#d4920a", 1.0,  0.04];
 
   return (
     <group ref={groupRef}>
@@ -866,16 +866,28 @@ function Scene({
       onIntroComplete();
     }
 
-    // Rocket animation during intro
+    // Rocket animation during intro — flies from Earth (origin) toward Bloch sphere
     if (gameState === "INTRO" && rocketRef.current) {
-      if (t >= 4 && t < 8) {
-        const launchT = t - 4;
+      if (t >= 4 && t < 13) {
+        const launchT = Math.min(1, (t - 4) / 9); // 0→1 over 9 seconds
         rocketRef.current.visible = true;
-        rocketRef.current.position.y = -1.5 + launchT * 2;
+        // Start beside Earth at origin, arc toward where Bloch sphere is (camera view)
+        const startX = 1.6, startY = -1.6, startZ = 0.5;
+        // End position: approaching the sphere from below/behind
+        const endX = -0.3, endY = 3.5, endZ = 2.5;
+        // Curved arc using ease
+        const ease = launchT * launchT * (3 - 2 * launchT); // smoothstep
+        rocketRef.current.position.x = startX + (endX - startX) * ease;
+        rocketRef.current.position.y = startY + (endY - startY) * ease;
+        rocketRef.current.position.z = startZ + (endZ - startZ) * ease;
+        // Tilt rocket nose forward along travel direction
+        const angle = Math.atan2(endX - startX, endY - startY) * launchT;
+        rocketRef.current.rotation.z = -angle * 0.4;
+        rocketRef.current.rotation.x = launchT * 0.3;
         if (rocketExhaust.current) {
-          rocketExhaust.current.intensity = Math.min(3, launchT * 0.75);
+          rocketExhaust.current.intensity = t < 5 ? (t - 4) * 3 : Math.max(0, 3 - (t - 10) * 1.5);
         }
-      } else if (t < 4 || t >= 14) {
+      } else if (t < 4 || t >= 13) {
         rocketRef.current.visible = false;
       }
     }
@@ -944,10 +956,12 @@ function Scene({
 
   return (
     <>
-      <ambientLight ref={ambientRef} color={0x0a0a22} intensity={0.8} />
-      <pointLight position={[6, 6, 4]} color={0x3355ff} intensity={2.0} />
-      <pointLight position={[-4, -4, -6]} color={0x7722cc} intensity={1.2} />
-      <pointLight position={[0, 8, 0]} color={0xffffff} intensity={0.4} />
+      <ambientLight ref={ambientRef} color={0xffffff} intensity={0.35} />
+      <pointLight position={[6, 6, 4]} color={0x3355ff} intensity={2.5} />
+      <pointLight position={[-4, -4, -6]} color={0x7722cc} intensity={1.4} />
+      <pointLight position={[0, 8, 0]} color={0xffffff} intensity={1.2} />
+      {/* Neutral fill — prevents pure-black shadows on white objects */}
+      <pointLight position={[0, 0, 8]} color={0xddddff} intensity={0.8} />
 
       {showScene && (
         <>
@@ -972,27 +986,52 @@ function Scene({
             </group>
           )}
 
-          {/* Rocket */}
-          <group ref={rocketRef} position={[1, -1.5, 0]} visible={false}>
+          {/* Rocket — bright Saturn-V style: white body, red/orange fins */}
+          <group ref={rocketRef} position={[1.6, -1.6, 0.5]} visible={false}>
+            {/* Main body — bright white with slight cream tint */}
             <mesh>
               <cylinderGeometry args={[0.12, 0.14, 1.0, 16]} />
-              <meshStandardMaterial color={0xffffff} metalness={0.6} roughness={0.3} />
+              <meshStandardMaterial color="#f0ede6" metalness={0.3} roughness={0.4} emissive="#443322" emissiveIntensity={0.15} />
             </mesh>
+            {/* Black stripe band near top */}
+            <mesh position={[0, 0.28, 0]}>
+              <cylinderGeometry args={[0.121, 0.121, 0.07, 16]} />
+              <meshStandardMaterial color="#111111" metalness={0.6} roughness={0.3} />
+            </mesh>
+            {/* USA text stripe (orange band) */}
+            <mesh position={[0, 0.0, 0]}>
+              <cylinderGeometry args={[0.122, 0.122, 0.06, 16]} />
+              <meshStandardMaterial color="#dd5500" metalness={0.2} roughness={0.5} emissive="#441100" emissiveIntensity={0.3} />
+            </mesh>
+            {/* Nose cone — silver metallic */}
             <mesh position={[0, 0.67, 0]}>
               <coneGeometry args={[0.12, 0.35, 16]} />
-              <meshStandardMaterial color={0xffffff} metalness={0.6} roughness={0.3} />
+              <meshStandardMaterial color="#d0d8e0" metalness={0.8} roughness={0.2} emissive="#223344" emissiveIntensity={0.1} />
             </mesh>
+            {/* Fins — bold red */}
             {[0, 1, 2].map(i => (
-              <mesh key={i} position={[0, -0.4, 0]} rotation={[0, (i * Math.PI * 2) / 3, 0]}>
-                <boxGeometry args={[0.25, 0.2, 0.04]} />
-                <meshStandardMaterial color={0xdddddd} metalness={0.4} roughness={0.5} />
+              <mesh key={i} position={[0, -0.42, 0]} rotation={[0, (i * Math.PI * 2) / 3, 0]}>
+                <boxGeometry args={[0.28, 0.22, 0.04]} />
+                <meshStandardMaterial color="#cc1100" metalness={0.3} roughness={0.5} emissive="#550000" emissiveIntensity={0.4} />
               </mesh>
             ))}
-            <mesh position={[0, 0.1, 0.1]}>
-              <sphereGeometry args={[0.05, 8, 8]} />
-              <meshStandardMaterial color={0x88aaff} metalness={1.0} />
+            {/* Engine bell */}
+            <mesh position={[0, -0.58, 0]}>
+              <cylinderGeometry args={[0.09, 0.14, 0.12, 16]} />
+              <meshStandardMaterial color="#888888" metalness={0.9} roughness={0.15} />
             </mesh>
-            <pointLight ref={rocketExhaust} position={[0, -0.6, 0]} color={0xff6600} intensity={0} />
+            {/* Porthole window — blue-tinted glass */}
+            <mesh position={[0, 0.15, 0.12]}>
+              <sphereGeometry args={[0.046, 10, 10]} />
+              <meshStandardMaterial color="#4488ff" metalness={0.9} roughness={0.0} emissive="#1133ff" emissiveIntensity={0.5} />
+            </mesh>
+            {/* Engine exhaust glow */}
+            <pointLight ref={rocketExhaust} position={[0, -0.8, 0]} color={0xff6600} intensity={0} distance={4} />
+            {/* Engine flame glow sphere */}
+            <mesh position={[0, -0.65, 0]}>
+              <sphereGeometry args={[0.07, 8, 8]} />
+              <meshStandardMaterial color="#ff4400" emissive="#ff5500" emissiveIntensity={2.0} transparent opacity={0.85} />
+            </mesh>
           </group>
 
           {/* Bloch Sphere */}
