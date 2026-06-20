@@ -1,0 +1,1496 @@
+import { Suspense, useRef, useState, useEffect, useMemo, useCallback } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Html, KeyboardControls, useKeyboardControls } from "@react-three/drei";
+import * as THREE from "three";
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+type GameState = "TAP_TO_BEGIN" | "INTRO" | "EXPLORATION" | "MEASURING" | "COLLAPSED" | "RESULT";
+
+// ─── Audio Engine ─────────────────────────────────────────────────────────────
+let audioCtx: AudioContext | null = null;
+let droneOsc: OscillatorNode | null = null;
+let droneGain: GainNode | null = null;
+
+function initAudio() {
+  try {
+    audioCtx = new AudioContext();
+    droneOsc = audioCtx.createOscillator();
+    droneGain = audioCtx.createGain();
+    droneOsc.type = "sine";
+    droneOsc.frequency.value = 55;
+    droneGain.gain.value = 0.018;
+    droneOsc.connect(droneGain).connect(audioCtx.destination);
+    droneOsc.start();
+  } catch {}
+}
+
+function heartbeat() {
+  if (!audioCtx) return;
+  try {
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.3, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.25);
+    const o = audioCtx.createOscillator();
+    o.frequency.value = 75;
+    o.connect(g).connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.25);
+    setTimeout(() => {
+      if (!audioCtx) return;
+      const g2 = audioCtx.createGain();
+      g2.gain.setValueAtTime(0.2, audioCtx.currentTime);
+      g2.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+      const o2 = audioCtx.createOscillator();
+      o2.frequency.value = 60;
+      o2.connect(g2).connect(audioCtx.destination);
+      o2.start(); o2.stop(audioCtx.currentTime + 0.2);
+    }, 200);
+  } catch {}
+}
+
+function collapseSweep() {
+  if (!audioCtx) return;
+  try {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.setValueAtTime(150, audioCtx.currentTime);
+    o.frequency.linearRampToValueAtTime(700, audioCtx.currentTime + 2.5);
+    g.gain.setValueAtTime(0.2, audioCtx.currentTime);
+    g.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 2.5);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 2.5);
+  } catch {}
+}
+
+function successChord() {
+  if (!audioCtx) return;
+  try {
+    [261.6, 329.6, 392.0].forEach((freq, i) => {
+      const o = audioCtx!.createOscillator();
+      const g = audioCtx!.createGain();
+      g.gain.setValueAtTime(0, audioCtx!.currentTime + i * 0.08);
+      g.gain.linearRampToValueAtTime(0.12, audioCtx!.currentTime + i * 0.08 + 0.1);
+      g.gain.linearRampToValueAtTime(0, audioCtx!.currentTime + 1.8);
+      o.frequency.value = freq;
+      o.connect(g).connect(audioCtx!.destination);
+      o.start(audioCtx!.currentTime + i * 0.08);
+      o.stop(audioCtx!.currentTime + 1.8);
+    });
+  } catch {}
+}
+
+function flagPlantSound() {
+  if (!audioCtx) return;
+  try {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = 120;
+    g.gain.setValueAtTime(0.3, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.3);
+  } catch {}
+}
+
+// ─── Stars ────────────────────────────────────────────────────────────────────
+function Stars({ count = 600 }: { count?: number }) {
+  const geo = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const r = 80;
+      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+      positions[i * 3 + 2] = r * Math.cos(phi);
+    }
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    return g;
+  }, [count]);
+
+  const mat = useMemo(() => new THREE.PointsMaterial({ color: 0xffffff, size: 0.15, sizeAttenuation: true }), []);
+
+  useEffect(() => () => { geo.dispose(); mat.dispose(); }, [geo, mat]);
+
+  return <points geometry={geo} material={mat} />;
+}
+
+// ─── Earth ────────────────────────────────────────────────────────────────────
+function Earth({ position = [-6, 2, -15] as [number,number,number], scale = 1 }) {
+  const earthRef = useRef<THREE.Mesh>(null);
+  const cloudRef = useRef<THREE.Mesh>(null);
+
+  useFrame((_, dt) => {
+    if (earthRef.current) earthRef.current.rotation.y += dt * 0.05;
+    if (cloudRef.current) cloudRef.current.rotation.y += dt * 0.03;
+  });
+
+  return (
+    <group position={position} scale={scale}>
+      <mesh ref={earthRef}>
+        <sphereGeometry args={[2.5, 32, 32]} />
+        <meshPhongMaterial color={0x1155aa} emissive={0x0a2233} specular={0x4488ff} shininess={60} />
+      </mesh>
+      <mesh ref={cloudRef}>
+        <sphereGeometry args={[2.55, 32, 32]} />
+        <meshPhongMaterial color={0xffffff} transparent opacity={0.18} depthWrite={false} />
+      </mesh>
+      <mesh>
+        <sphereGeometry args={[2.65, 32, 32]} />
+        <meshPhongMaterial color={0x3366ff} transparent opacity={0.12} side={THREE.BackSide} depthWrite={false} />
+      </mesh>
+    </group>
+  );
+}
+
+// ─── Bloch Sphere Grid Lines ───────────────────────────────────────────────────
+function BlochSphereGrid({ radius = 2.2 }) {
+  const { latLines, lonLines } = useMemo(() => {
+    const latGeo: THREE.BufferGeometry[] = [];
+    const lonGeo: THREE.BufferGeometry[] = [];
+
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const phi = (lat * Math.PI) / 180;
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 64; i++) {
+        const theta = (i / 64) * Math.PI * 2;
+        const r = radius * Math.cos(phi);
+        const y = radius * Math.sin(phi);
+        pts.push(new THREE.Vector3(r * Math.cos(theta), y, r * Math.sin(theta)));
+      }
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      latGeo.push(g);
+    }
+
+    for (let lon = 0; lon < 180; lon += 30) {
+      const theta = (lon * Math.PI) / 180;
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 64; i++) {
+        const phi = (i / 64) * Math.PI * 2 - Math.PI;
+        pts.push(new THREE.Vector3(
+          radius * Math.sin(phi) * Math.cos(theta),
+          radius * Math.cos(phi),
+          radius * Math.sin(phi) * Math.sin(theta)
+        ));
+      }
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      lonGeo.push(g);
+    }
+
+    return { latLines: latGeo, lonLines: lonGeo };
+  }, [radius]);
+
+  useEffect(() => () => {
+    latLines.forEach(g => g.dispose());
+    lonLines.forEach(g => g.dispose());
+  }, [latLines, lonLines]);
+
+  return (
+    <group>
+      {latLines.map((geo, i) => (
+        <line key={`lat-${i}`} geometry={geo}>
+          <lineBasicMaterial color={0x2233aa} transparent opacity={0.4} />
+        </line>
+      ))}
+      {lonLines.map((geo, i) => (
+        <line key={`lon-${i}`} geometry={geo}>
+          <lineBasicMaterial color={0x441188} transparent opacity={0.3} />
+        </line>
+      ))}
+    </group>
+  );
+}
+
+// ─── Pole Platform ────────────────────────────────────────────────────────────
+function PolePlatform({
+  isNorth,
+  emissiveIntensity,
+  radius = 2.2,
+}: {
+  isNorth: boolean;
+  emissiveIntensity: number;
+  radius?: number;
+}) {
+  const ringRef = useRef<THREE.Mesh>(null);
+  const ringMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const ringScale = useRef(1);
+  const ringAlpha = useRef(1);
+
+  const y = isNorth ? radius : -radius;
+  const color = isNorth ? 0x1133ff : 0x7722bb;
+  const emissive = isNorth ? 0x0022dd : 0x6611aa;
+
+  useFrame((_, dt) => {
+    ringScale.current += dt * 0.4;
+    ringAlpha.current = Math.max(0, 1 - (ringScale.current - 1) / 0.5);
+    if (ringScale.current > 1.5) { ringScale.current = 1; ringAlpha.current = 1; }
+    if (ringRef.current) {
+      ringRef.current.scale.setScalar(ringScale.current);
+    }
+    if (ringMatRef.current) {
+      ringMatRef.current.opacity = ringAlpha.current;
+    }
+  });
+
+  return (
+    <group position={[0, y, 0]}>
+      <mesh>
+        <cylinderGeometry args={[0.2, 0.2, 0.04, 32]} />
+        <meshStandardMaterial color={color} emissive={emissive} emissiveIntensity={emissiveIntensity} />
+      </mesh>
+      <mesh ref={ringRef} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.22, 0.015, 8, 32]} />
+        <meshStandardMaterial ref={ringMatRef} color={color} emissive={emissive} emissiveIntensity={emissiveIntensity} transparent />
+      </mesh>
+      <mesh position={[0, 0.2, 0]}>
+        <cylinderGeometry args={[0.015, 0.015, 0.35, 8]} />
+        <meshStandardMaterial color={0xaaaacc} />
+      </mesh>
+    </group>
+  );
+}
+
+// ─── Flag ─────────────────────────────────────────────────────────────────────
+function QuantumFlag({ position }: { position: [number, number, number] }) {
+  const flagRef = useRef<THREE.Mesh>(null);
+  const scaleX = useRef(0);
+
+  useFrame((_, dt) => {
+    scaleX.current = Math.min(1, scaleX.current + dt * 1.5);
+    if (flagRef.current) {
+      flagRef.current.scale.x = scaleX.current;
+      // Wave deformation
+      const pos = flagRef.current.geometry.attributes.position;
+      const time = performance.now() * 0.001;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const origY = pos.getY(i);
+        pos.setZ(i, Math.sin(x * 4 + time * 3) * 0.02 * x);
+      }
+      pos.needsUpdate = true;
+    }
+  });
+
+  return (
+    <group position={position}>
+      <mesh>
+        <cylinderGeometry args={[0.012, 0.012, 0.5, 8]} />
+        <meshStandardMaterial color={0xccccdd} />
+      </mesh>
+      <mesh ref={flagRef} position={[0.18, 0.15, 0]}>
+        <planeGeometry args={[0.3, 0.2, 8, 1]} />
+        <meshStandardMaterial color={0x0022aa} emissive={0x001166} emissiveIntensity={0.8} side={THREE.DoubleSide} />
+      </mesh>
+    </group>
+  );
+}
+
+// ─── Astronaut ────────────────────────────────────────────────────────────────
+function Astronaut({
+  positionRef,
+  gameState,
+}: {
+  positionRef: React.MutableRefObject<THREE.Vector3>;
+  gameState: GameState;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const bobTime = useRef(0);
+
+  useFrame((_, dt) => {
+    if (!groupRef.current) return;
+    bobTime.current += dt;
+    const bob = gameState === "EXPLORATION" ? Math.sin(bobTime.current * 3) * 0.008 : 0;
+
+    const pos = positionRef.current;
+    const normal = pos.clone().normalize();
+    const spherePos = normal.clone().multiplyScalar(2.2 + 0.15);
+    groupRef.current.position.copy(spherePos.clone().add(new THREE.Vector3(0, bob, 0)));
+
+    const up = new THREE.Vector3(0, 1, 0);
+    const quat = new THREE.Quaternion().setFromUnitVectors(up, normal);
+    groupRef.current.quaternion.copy(quat);
+  });
+
+  return (
+    <group ref={groupRef}>
+      {/* Body */}
+      <mesh position={[0, 0, 0]}>
+        <capsuleGeometry args={[0.07, 0.18, 8, 16]} />
+        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      </mesh>
+      {/* Head */}
+      <mesh position={[0, 0.2, 0]}>
+        <sphereGeometry args={[0.085, 16, 16]} />
+        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      </mesh>
+      {/* Visor */}
+      <mesh position={[0, 0.2, 0.06]}>
+        <sphereGeometry args={[0.065, 16, 16]} />
+        <meshStandardMaterial color={0xaaccff} metalness={1.0} roughness={0.0} emissive={0x2244ff} emissiveIntensity={0.3} />
+      </mesh>
+      {/* Backpack */}
+      <mesh position={[0, 0.02, -0.09]}>
+        <boxGeometry args={[0.1, 0.13, 0.05]} />
+        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      </mesh>
+      {/* Left arm */}
+      <mesh position={[-0.1, 0.05, 0]} rotation={[0, 0, 0.4]}>
+        <capsuleGeometry args={[0.025, 0.1, 4, 8]} />
+        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      </mesh>
+      {/* Right arm */}
+      <mesh position={[0.1, 0.05, 0]} rotation={[0, 0, -0.4]}>
+        <capsuleGeometry args={[0.025, 0.1, 4, 8]} />
+        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      </mesh>
+    </group>
+  );
+}
+
+// ─── Controls ─────────────────────────────────────────────────────────────────
+enum Controls {
+  forward = "forward",
+  back = "back",
+  left = "left",
+  right = "right",
+}
+
+// ─── Camera Controller ────────────────────────────────────────────────────────
+function CameraController({
+  astronautPos,
+  gameState,
+  introTime,
+}: {
+  astronautPos: React.MutableRefObject<THREE.Vector3>;
+  gameState: GameState;
+  introTime: React.MutableRefObject<number>;
+}) {
+  const { camera } = useThree();
+  const camPos = useRef(new THREE.Vector3(0, 2, 8));
+  const isDragging = useRef(false);
+  const lastMouse = useRef({ x: 0, y: 0 });
+  const camTheta = useRef(0);
+  const camPhi = useRef(0.4);
+  const camDist = useRef(5);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      isDragging.current = true;
+      lastMouse.current = { x: e.clientX, y: e.clientY };
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!isDragging.current) return;
+      const dx = e.clientX - lastMouse.current.x;
+      const dy = e.clientY - lastMouse.current.y;
+      camTheta.current -= dx * 0.005;
+      camPhi.current = Math.max(0.1, Math.min(Math.PI - 0.1, camPhi.current + dy * 0.005));
+      lastMouse.current = { x: e.clientX, y: e.clientY };
+    };
+    const onUp = () => { isDragging.current = false; };
+    const onWheel = (e: WheelEvent) => {
+      camDist.current = Math.max(3.5, Math.min(8, camDist.current + e.deltaY * 0.01));
+    };
+
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("wheel", onWheel);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  useFrame((_, dt) => {
+    const t = introTime.current;
+
+    if (gameState === "INTRO") {
+      if (t < 4) {
+        // Earth scene — camera at z=8 moving to z=4
+        const z = 8 - t * 1.0;
+        camera.position.lerp(new THREE.Vector3(0, 0, z), 0.05);
+        camera.lookAt(0, 0, 0);
+      } else if (t < 8) {
+        // Rocket launch
+        const rocketY = (t - 4) * 2;
+        camera.position.lerp(new THREE.Vector3(2, rocketY + 1, 6), 0.04);
+        camera.lookAt(1, rocketY, 0);
+      } else if (t < 14) {
+        // Approaching Bloch sphere
+        camera.position.lerp(new THREE.Vector3(0, 1, 7), 0.03);
+        camera.lookAt(0, 0, 0);
+      }
+      return;
+    }
+
+    // EXPLORATION / MEASURING / COLLAPSED
+    const aPos = astronautPos.current;
+    const normal = aPos.clone().normalize();
+
+    // Build camera offset behind/above astronaut
+    const offset = new THREE.Vector3(
+      Math.sin(camPhi.current) * Math.cos(camTheta.current),
+      Math.cos(camPhi.current),
+      Math.sin(camPhi.current) * Math.sin(camTheta.current)
+    ).multiplyScalar(camDist.current);
+
+    const targetPos = aPos.clone().normalize().multiplyScalar(2.2).add(offset);
+    camera.position.lerp(targetPos, 0.08);
+    camera.lookAt(aPos.clone().normalize().multiplyScalar(2.2));
+  });
+
+  return null;
+}
+
+// ─── Player Movement ──────────────────────────────────────────────────────────
+function PlayerController({
+  astronautPos,
+  active,
+}: {
+  astronautPos: React.MutableRefObject<THREE.Vector3>;
+  active: boolean;
+}) {
+  const { camera } = useThree();
+  const [, getKeys] = useKeyboardControls<Controls>();
+  const _fwd = useMemo(() => new THREE.Vector3(), []);
+  const _right = useMemo(() => new THREE.Vector3(), []);
+
+  useFrame((_, dt) => {
+    if (!active) return;
+    const keys = getKeys();
+    if (!keys.forward && !keys.back && !keys.left && !keys.right) return;
+
+    const pos = astronautPos.current;
+    const normal = pos.clone().normalize();
+
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    camDir.y = 0;
+    camDir.normalize();
+
+    _fwd.crossVectors(normal, camDir).normalize().negate();
+    _right.crossVectors(normal, _fwd).normalize();
+
+    const speed = 0.5;
+    const move = new THREE.Vector3();
+    if (keys.forward) move.addScaledVector(_fwd, speed * dt);
+    if (keys.back) move.addScaledVector(_fwd, -speed * dt);
+    if (keys.left) move.addScaledVector(_right, -speed * dt);
+    if (keys.right) move.addScaledVector(_right, speed * dt);
+
+    astronautPos.current = pos.add(move).normalize().multiplyScalar(2.2);
+  });
+
+  return null;
+}
+
+// ─── Main 3D Scene ────────────────────────────────────────────────────────────
+function Scene({
+  gameState,
+  onIntroComplete,
+  astronautPos,
+  introTime,
+  measuredTheta,
+  collapseOutcome,
+  showFlag,
+  flagPos,
+}: {
+  gameState: GameState;
+  onIntroComplete: () => void;
+  astronautPos: React.MutableRefObject<THREE.Vector3>;
+  introTime: React.MutableRefObject<number>;
+  measuredTheta: number | null;
+  collapseOutcome: 0 | 1 | null;
+  showFlag: boolean;
+  flagPos: [number, number, number];
+}) {
+  const northEmissiveRef = useRef(1.0);
+  const southEmissiveRef = useRef(1.0);
+  const northMat = useRef<THREE.MeshStandardMaterial>(null);
+  const southMat = useRef<THREE.MeshStandardMaterial>(null);
+  const sphereRef = useRef<THREE.Mesh>(null);
+  const ambientRef = useRef<THREE.AmbientLight>(null);
+  const rocketRef = useRef<THREE.Group>(null);
+  const rocketExhaust = useRef<THREE.PointLight>(null);
+  const introCompleted = useRef(false);
+
+  // Flicker for collapse
+  const flickerRef = useRef<{ active: boolean; count: number; timer: number; showing: boolean }>({
+    active: false, count: 0, timer: 0, showing: true
+  });
+  const collapseAstroPos = useRef<THREE.Vector3 | null>(null);
+  const slideProgress = useRef(0);
+
+  useFrame((_, dt) => {
+    introTime.current += dt;
+    const t = introTime.current;
+
+    // Intro sequence complete
+    if (gameState === "INTRO" && !introCompleted.current && t > 14) {
+      introCompleted.current = true;
+      onIntroComplete();
+    }
+
+    // Rocket animation during intro
+    if (gameState === "INTRO" && rocketRef.current) {
+      if (t >= 4 && t < 8) {
+        const launchT = t - 4;
+        rocketRef.current.visible = true;
+        rocketRef.current.position.y = -1.5 + launchT * 2;
+        if (rocketExhaust.current) {
+          rocketExhaust.current.intensity = Math.min(3, launchT * 0.75);
+        }
+      } else if (t < 4 || t >= 14) {
+        rocketRef.current.visible = false;
+      }
+    }
+
+    // Superposition: update pole brightness from theta
+    if (gameState === "EXPLORATION" || gameState === "MEASURING") {
+      const pos = astronautPos.current;
+      const theta = Math.acos(Math.max(-1, Math.min(1, pos.clone().normalize().y)));
+      const prob0 = Math.pow(Math.cos(theta / 2), 2);
+      const prob1 = Math.pow(Math.sin(theta / 2), 2);
+
+      const targetN = 0.3 + prob0 * 1.5;
+      const targetS = 0.3 + prob1 * 1.5;
+      northEmissiveRef.current += (targetN - northEmissiveRef.current) * 0.1;
+      southEmissiveRef.current += (targetS - southEmissiveRef.current) * 0.1;
+    }
+
+    // MEASURING — dim ambient, pulse sphere
+    if (gameState === "MEASURING" && sphereRef.current) {
+      (sphereRef.current.material as THREE.MeshStandardMaterial).emissiveIntensity =
+        0.15 + Math.sin(introTime.current * 2) * 0.1;
+    }
+
+    // COLLAPSED — animate astronaut to pole
+    if (gameState === "COLLAPSED" && collapseOutcome !== null) {
+      if (!flickerRef.current.active && !collapseAstroPos.current) {
+        flickerRef.current.active = true;
+        flickerRef.current.count = 0;
+        flickerRef.current.timer = 0;
+      }
+
+      if (flickerRef.current.active && flickerRef.current.count < 10) {
+        flickerRef.current.timer += dt;
+        if (flickerRef.current.timer > 0.1 + flickerRef.current.count * 0.02) {
+          flickerRef.current.timer = 0;
+          flickerRef.current.count++;
+        }
+      } else if (flickerRef.current.active && flickerRef.current.count >= 10) {
+        flickerRef.current.active = false;
+        collapseAstroPos.current = astronautPos.current.clone();
+        slideProgress.current = 0;
+      }
+
+      if (collapseAstroPos.current) {
+        slideProgress.current = Math.min(1, slideProgress.current + dt * 0.4);
+        const targetPos = new THREE.Vector3(0, collapseOutcome === 0 ? 1 : -1, 0).normalize().multiplyScalar(2.2);
+        astronautPos.current = collapseAstroPos.current.clone().lerp(targetPos, slideProgress.current);
+      }
+    }
+
+    if (northMat.current) northMat.current.emissiveIntensity = northEmissiveRef.current;
+    if (southMat.current) southMat.current.emissiveIntensity = southEmissiveRef.current;
+
+    // Winning pole blazes on result
+    if (gameState === "RESULT" && collapseOutcome !== null) {
+      if (northMat.current) northMat.current.emissiveIntensity = collapseOutcome === 0 ? 3.0 : 0.1;
+      if (southMat.current) southMat.current.emissiveIntensity = collapseOutcome === 1 ? 3.0 : 0.1;
+    }
+  });
+
+  const showScene = gameState !== "TAP_TO_BEGIN";
+  const showSphere = gameState !== "INTRO" || introTime.current > 8;
+
+  return (
+    <>
+      <ambientLight ref={ambientRef} color={0x0a0a22} intensity={0.8} />
+      <pointLight position={[6, 6, 4]} color={0x3355ff} intensity={2.0} />
+      <pointLight position={[-4, -4, -6]} color={0x7722cc} intensity={1.2} />
+      <pointLight position={[0, 8, 0]} color={0xffffff} intensity={0.4} />
+
+      {showScene && (
+        <>
+          <Stars count={600} />
+          <Earth />
+
+          {/* Intro: close-up Earth */}
+          {gameState === "INTRO" && introTime.current < 8 && (
+            <group position={[0, 0, 0]}>
+              <mesh>
+                <sphereGeometry args={[1.8, 64, 64]} />
+                <meshPhongMaterial color={0x1155aa} emissive={0x0a2244} specular={0x4488ff} shininess={80} />
+              </mesh>
+              <mesh>
+                <sphereGeometry args={[1.85, 32, 32]} />
+                <meshPhongMaterial color={0xffffff} transparent opacity={0.18} depthWrite={false} />
+              </mesh>
+              <mesh>
+                <sphereGeometry args={[1.95, 32, 32]} />
+                <meshPhongMaterial color={0x3366ff} transparent opacity={0.12} side={THREE.BackSide} depthWrite={false} />
+              </mesh>
+            </group>
+          )}
+
+          {/* Rocket */}
+          <group ref={rocketRef} position={[1, -1.5, 0]} visible={false}>
+            <mesh>
+              <cylinderGeometry args={[0.12, 0.14, 1.0, 16]} />
+              <meshStandardMaterial color={0xffffff} metalness={0.6} roughness={0.3} />
+            </mesh>
+            <mesh position={[0, 0.67, 0]}>
+              <coneGeometry args={[0.12, 0.35, 16]} />
+              <meshStandardMaterial color={0xffffff} metalness={0.6} roughness={0.3} />
+            </mesh>
+            {[0, 1, 2].map(i => (
+              <mesh key={i} position={[0, -0.4, 0]} rotation={[0, (i * Math.PI * 2) / 3, 0]}>
+                <boxGeometry args={[0.25, 0.2, 0.04]} />
+                <meshStandardMaterial color={0xdddddd} metalness={0.4} roughness={0.5} />
+              </mesh>
+            ))}
+            <mesh position={[0, 0.1, 0.1]}>
+              <sphereGeometry args={[0.05, 8, 8]} />
+              <meshStandardMaterial color={0x88aaff} metalness={1.0} />
+            </mesh>
+            <pointLight ref={rocketExhaust} position={[0, -0.6, 0]} color={0xff6600} intensity={0} />
+          </group>
+
+          {/* Bloch Sphere */}
+          {(gameState !== "INTRO" || introTime.current > 8) && (
+            <group>
+              <mesh ref={sphereRef}>
+                <sphereGeometry args={[2.2, 64, 64]} />
+                <meshStandardMaterial
+                  color={0x0d0d1f}
+                  roughness={0.9}
+                  metalness={0.1}
+                  emissive={0x111133}
+                  emissiveIntensity={0.15}
+                />
+              </mesh>
+              <BlochSphereGrid radius={2.2} />
+
+              {/* North pole |0⟩ */}
+              <group>
+                <mesh position={[0, 2.2, 0]}>
+                  <cylinderGeometry args={[0.2, 0.2, 0.04, 32]} />
+                  <meshStandardMaterial ref={northMat} color={0x1133ff} emissive={0x0022dd} emissiveIntensity={1.0} />
+                </mesh>
+                <mesh position={[0, 2.2, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                  <torusGeometry args={[0.25, 0.012, 8, 32]} />
+                  <meshStandardMaterial color={0x1133ff} emissive={0x0022dd} emissiveIntensity={0.8} />
+                </mesh>
+                <mesh position={[0, 2.42, 0]}>
+                  <cylinderGeometry args={[0.015, 0.015, 0.35, 8]} />
+                  <meshStandardMaterial color={0xaaaacc} />
+                </mesh>
+              </group>
+
+              {/* South pole |1⟩ */}
+              <group>
+                <mesh position={[0, -2.2, 0]}>
+                  <cylinderGeometry args={[0.2, 0.2, 0.04, 32]} />
+                  <meshStandardMaterial ref={southMat} color={0x7722bb} emissive={0x6611aa} emissiveIntensity={1.0} />
+                </mesh>
+                <mesh position={[0, -2.2, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                  <torusGeometry args={[0.25, 0.012, 8, 32]} />
+                  <meshStandardMaterial color={0x7722bb} emissive={0x6611aa} emissiveIntensity={0.8} />
+                </mesh>
+                <mesh position={[0, -2.42, 0]}>
+                  <cylinderGeometry args={[0.015, 0.015, 0.35, 8]} />
+                  <meshStandardMaterial color={0xaaaacc} />
+                </mesh>
+              </group>
+
+              {/* Labels */}
+              <Html position={[0.3, 2.6, 0]} center style={{ color: "white", fontFamily: "monospace", fontSize: 14, pointerEvents: "none", whiteSpace: "nowrap" }}>|0⟩</Html>
+              <Html position={[0.3, -2.8, 0]} center style={{ color: "white", fontFamily: "monospace", fontSize: 14, pointerEvents: "none", whiteSpace: "nowrap" }}>|1⟩</Html>
+
+              {/* Flag */}
+              {showFlag && <QuantumFlag position={flagPos} />}
+
+              {/* Astronaut */}
+              <Astronaut positionRef={astronautPos} gameState={gameState} />
+            </group>
+          )}
+        </>
+      )}
+
+      <CameraController astronautPos={astronautPos} gameState={gameState} introTime={introTime} />
+      <PlayerController
+        astronautPos={astronautPos}
+        active={gameState === "EXPLORATION"}
+      />
+    </>
+  );
+}
+
+// ─── Glass HUD panel ───────────────────────────────────────────────────────────
+const glass: React.CSSProperties = {
+  background: "rgba(255,255,255,0.06)",
+  backdropFilter: "blur(10px)",
+  WebkitBackdropFilter: "blur(10px)",
+  border: "1px solid rgba(255,255,255,0.1)",
+  borderRadius: 14,
+  color: "white",
+  fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
+};
+
+// ─── SVG Bloch Circle ─────────────────────────────────────────────────────────
+function BlochCircle({
+  theta,
+  outcome = null,
+  animate = false,
+}: {
+  theta: number;
+  outcome?: number | null;
+  animate?: boolean;
+}) {
+  const [dotTheta, setDotTheta] = useState(theta);
+
+  useEffect(() => {
+    if (animate && outcome !== null) {
+      const target = outcome === 0 ? 0 : Math.PI;
+      let t = 0;
+      const interval = setInterval(() => {
+        t += 0.05;
+        if (t >= 1) { setDotTheta(target); clearInterval(interval); return; }
+        setDotTheta(theta + (target - theta) * t);
+      }, 50);
+      return () => clearInterval(interval);
+    } else {
+      setDotTheta(theta);
+    }
+  }, [animate, outcome, theta]);
+
+  const cx = 50, cy = 50, r = 38;
+  const dotX = cx + r * Math.sin(dotTheta);
+  const dotY = cy - r * Math.cos(dotTheta);
+
+  return (
+    <svg width={100} height={100} style={{ display: "block" }}>
+      <circle cx={cx} cy={cy} r={r} stroke="#334488" strokeWidth={1.5} fill="none" />
+      <line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke="rgba(255,255,255,0.2)" strokeWidth={1} />
+      <text x={cx} y={cy - r - 6} textAnchor="middle" fill="white" fontSize={9} fontFamily="monospace">|0⟩</text>
+      <text x={cx} y={cy + r + 12} textAnchor="middle" fill="white" fontSize={9} fontFamily="monospace">|1⟩</text>
+      <circle cx={dotX} cy={dotY} r={5} fill="#ffaa44" />
+      {outcome !== null && animate && (
+        <text x={outcome === 0 ? cx : cx} y={outcome === 0 ? cy - r + 3 : cy + r - 3} textAnchor="middle" fontSize={10}>🚩</text>
+      )}
+    </svg>
+  );
+}
+
+// ─── Tap To Begin Screen ──────────────────────────────────────────────────────
+function TapToBegin({ onTap }: { onTap: () => void }) {
+  return (
+    <div
+      onClick={onTap}
+      style={{
+        position: "fixed", inset: 0, background: "#00000a", display: "flex",
+        flexDirection: "column", alignItems: "center", justifyContent: "center",
+        cursor: "pointer", userSelect: "none", zIndex: 100,
+      }}
+    >
+      <style>{`
+        @keyframes pulse { 0%,100%{opacity:0.4} 50%{opacity:1} }
+        @keyframes dotPulse { 0%,100%{opacity:0.2} 50%{opacity:0.7} }
+        @keyframes orbit { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
+      `}</style>
+
+      {/* SVG orbit icon */}
+      <svg width={60} height={30} style={{ marginBottom: 32 }}>
+        <circle cx={30} cy={15} r={6} fill="none" stroke="white" strokeWidth={1} />
+        <ellipse cx={30} cy={15} rx={28} ry={10} fill="none" stroke="rgba(255,255,255,0.5)" strokeWidth={1} />
+        <circle cx={58} cy={15} r={2.5} fill="white" style={{ animation: "pulse 2s infinite" }} />
+        <circle cx={2} cy={15} r={2.5} fill="white" style={{ animation: "pulse 2s 1s infinite" }} />
+      </svg>
+
+      <div style={{ fontSize: 48, fontWeight: 100, letterSpacing: "0.5em", color: "#ffffff", marginBottom: 24 }}>
+        QUANTUM MOON MISSION
+      </div>
+      <div style={{ fontSize: 11, fontWeight: 400, letterSpacing: "0.4em", color: "rgba(255,255,255,0.4)", marginBottom: 32 }}>
+        COMMANDER BRIEFING
+      </div>
+      <div style={{ fontSize: 15, fontWeight: 300, color: "rgba(255,255,255,0.7)", marginBottom: 48, textAlign: "center", maxWidth: 400 }}>
+        Tap anywhere to begin your mission.
+      </div>
+      <div style={{ display: "flex", gap: 12 }}>
+        {[0, 0.3, 0.6].map((delay, i) => (
+          <div key={i} style={{
+            width: 6, height: 6, borderRadius: "50%", background: "white",
+            animation: `dotPulse 1.5s ${delay}s infinite`
+          }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Intro HUD ────────────────────────────────────────────────────────────────
+function IntroHUD({ t, onSkip }: { t: number; onSkip: () => void }) {
+  const lines = [
+    { start: 0, text: "Commander..." },
+    { start: 1.5, text: "Today you will travel to the Quantum Moon." },
+    { start: 3.5, text: "Your objective: plant the Quantum Flag." },
+    { start: 6, text: "3 ... 2 ... 1 ... LAUNCH" },
+    { start: 11.5, text: "Commander. You have arrived." },
+    { start: 12.5, text: "Welcome to the Quantum Moon." },
+  ];
+
+  const visibleLines = lines.filter(l => t >= l.start).slice(-2);
+
+  return (
+    <>
+      {/* Skip button */}
+      <button
+        onClick={onSkip}
+        style={{
+          ...glass,
+          position: "fixed", top: 20, right: 20,
+          padding: "8px 18px", cursor: "pointer",
+          fontSize: 12, letterSpacing: "0.2em", zIndex: 50,
+          background: "rgba(255,255,255,0.08)",
+        }}
+      >
+        SKIP
+      </button>
+
+      {/* Title */}
+      <div style={{
+        position: "fixed", top: 40, left: "50%", transform: "translateX(-50%)",
+        textAlign: "center", zIndex: 50, opacity: t < 2 ? t / 2 : 1, transition: "opacity 0.5s"
+      }}>
+        <div style={{ fontSize: 28, fontWeight: 100, letterSpacing: "0.4em", color: "white" }}>
+          QUANTUM MOON MISSION
+        </div>
+        <div style={{ fontSize: 11, letterSpacing: "0.3em", color: "rgba(255,255,255,0.5)", marginTop: 6 }}>
+          Understanding Quantum Measurement
+        </div>
+      </div>
+
+      {/* Quantum Moon overlay */}
+      {t >= 11.5 && t < 14 && (
+        <div style={{
+          position: "fixed", top: "35%", left: "50%", transform: "translateX(-50%)",
+          fontSize: 36, fontWeight: 100, letterSpacing: "0.5em", color: "white",
+          opacity: t >= 12 && t < 13.5 ? 1 : 0, transition: "opacity 1s", zIndex: 50,
+        }}>
+          QUANTUM MOON
+        </div>
+      )}
+
+      {/* Mission control captions */}
+      <div style={{
+        position: "fixed", bottom: 60, left: "50%", transform: "translateX(-50%)",
+        textAlign: "center", zIndex: 50,
+      }}>
+        {visibleLines.map((l, i) => (
+          <div key={l.start} style={{
+            fontSize: 15, fontWeight: 300, color: "rgba(255,255,255,0.85)",
+            marginBottom: 8, opacity: i === visibleLines.length - 1 ? 1 : 0.5,
+            transition: "opacity 0.5s",
+          }}>
+            {l.text}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ─── Quantum State HUD ────────────────────────────────────────────────────────
+function QuantumHUD({ theta }: { theta: number }) {
+  const prob0 = Math.pow(Math.cos(theta / 2), 2);
+  const prob1 = Math.pow(Math.sin(theta / 2), 2);
+  const thetaDeg = Math.round((theta * 180) / Math.PI);
+
+  return (
+    <div style={{
+      ...glass,
+      position: "fixed", bottom: 100, right: 20,
+      padding: "14px 18px", zIndex: 40, minWidth: 200,
+    }}>
+      <div style={{ fontSize: 10, letterSpacing: "0.3em", color: "rgba(255,255,255,0.5)", marginBottom: 10 }}>
+        QUANTUM STATE
+      </div>
+      <div style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", marginBottom: 10 }}>
+        θ = {thetaDeg}°
+      </div>
+      <div style={{ marginBottom: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+          <span style={{ fontSize: 12, fontFamily: "monospace", color: "#4466ff", width: 30 }}>|0⟩</span>
+          <div style={{ flex: 1, height: 6, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+            <div style={{ height: "100%", width: `${prob0 * 100}%`, background: "#4466ff", borderRadius: 3, transition: "width 0.1s" }} />
+          </div>
+          <span style={{ fontSize: 12, color: "white", width: 36, textAlign: "right" }}>{Math.round(prob0 * 100)}%</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 12, fontFamily: "monospace", color: "#aa44cc", width: 30 }}>|1⟩</span>
+          <div style={{ flex: 1, height: 6, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+            <div style={{ height: "100%", width: `${prob1 * 100}%`, background: "#aa44cc", borderRadius: 3, transition: "width 0.1s" }} />
+          </div>
+          <span style={{ fontSize: 12, color: "white", width: 36, textAlign: "right" }}>{Math.round(prob1 * 100)}%</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Measuring Screen ─────────────────────────────────────────────────────────
+function MeasuringHUD({
+  measuredTheta,
+  step,
+  collapseOutcome,
+}: {
+  measuredTheta: number;
+  step: number;
+  collapseOutcome: 0 | 1 | null;
+}) {
+  const prob0 = Math.pow(Math.cos(measuredTheta / 2), 2);
+  const prob1 = Math.pow(Math.sin(measuredTheta / 2), 2);
+  const thetaDeg = Math.round((measuredTheta * 180) / Math.PI);
+
+  return (
+    <>
+      {/* Step 1: freeze text */}
+      {step >= 1 && step < 3 && (
+        <div style={{
+          position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)",
+          fontSize: 11, letterSpacing: "0.4em", color: "white", zIndex: 60,
+          opacity: step >= 1 ? 1 : 0, transition: "opacity 1s",
+        }}>
+          OBSERVATION INITIATED
+        </div>
+      )}
+
+      {/* Step 2: narration */}
+      {step >= 2 && step < 4 && (
+        <div style={{
+          position: "fixed", bottom: 60, left: "50%", transform: "translateX(-50%)",
+          textAlign: "center", zIndex: 60, maxWidth: 500,
+        }}>
+          {[
+            "Until this moment...",
+            "The astronaut existed in many possible states.",
+            "Just like a qubit on the Bloch Sphere.",
+            "Now we observe.",
+            "The act of measurement will force one definite outcome.",
+          ].map((line, i) => (
+            <div key={i} style={{
+              fontSize: 14, fontWeight: 300, color: "rgba(255,255,255,0.85)",
+              marginBottom: 6, opacity: step > 2 + i * 0.4 ? 1 : 0,
+              transition: "opacity 0.8s", transitionDelay: `${i * 0.4}s`,
+            }}>{line}</div>
+          ))}
+        </div>
+      )}
+
+      {/* Step 3: probability panel */}
+      {step >= 3 && step < 5 && (
+        <div style={{
+          ...glass,
+          position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)",
+          padding: "28px 36px", zIndex: 60, minWidth: 380, textAlign: "center",
+        }}>
+          <div style={{ fontSize: 11, letterSpacing: "0.3em", color: "rgba(255,255,255,0.5)", marginBottom: 20 }}>
+            QUANTUM MEASUREMENT
+          </div>
+          <div style={{ display: "flex", gap: 40, marginBottom: 20 }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 12, fontFamily: "monospace", color: "#4466ff", marginBottom: 8 }}>|0⟩ NORTH</div>
+              <div style={{ height: 8, background: "rgba(255,255,255,0.1)", borderRadius: 4, marginBottom: 6 }}>
+                <div style={{ height: "100%", width: `${prob0 * 100}%`, background: "#4466ff", borderRadius: 4, transition: "width 1.5s" }} />
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 300, color: "white" }}>{Math.round(prob0 * 100)}%</div>
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 12, fontFamily: "monospace", color: "#aa44cc", marginBottom: 8 }}>|1⟩ SOUTH</div>
+              <div style={{ height: 8, background: "rgba(255,255,255,0.1)", borderRadius: 4, marginBottom: 6 }}>
+                <div style={{ height: "100%", width: `${prob1 * 100}%`, background: "#aa44cc", borderRadius: 4, transition: "width 1.5s" }} />
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 300, color: "white" }}>{Math.round(prob1 * 100)}%</div>
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.5)", marginBottom: 12 }}>
+            Position: θ = {thetaDeg}°
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.5)", marginBottom: 8 }}>
+            P(|0⟩) = cos²({Math.round(thetaDeg / 2)}°) = {prob0.toFixed(2)}
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.5)", marginBottom: 20 }}>
+            P(|1⟩) = sin²({Math.round(thetaDeg / 2)}°) = {prob1.toFixed(2)}
+          </div>
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <BlochCircle theta={measuredTheta} />
+          </div>
+          <div style={{ marginTop: 16, fontSize: 13, color: "rgba(255,255,255,0.6)" }}>
+            Based on your position...<br />
+            There is a {Math.round(prob0 * 100)}% chance of North.<br />
+            And a {Math.round(prob1 * 100)}% chance of South.<br />
+            The universe will now decide.
+          </div>
+        </div>
+      )}
+
+      {/* RESULT overlay */}
+      {step >= 5 && collapseOutcome !== null && (
+        <div style={{
+          position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)",
+          fontSize: 72, fontWeight: 100, color: "white", zIndex: 60,
+          opacity: 1, transition: "opacity 0.5s",
+        }}>
+          RESULT: |{collapseOutcome === 0 ? "0" : "1"}⟩
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── Education Screen ─────────────────────────────────────────────────────────
+function EducationScreen({
+  measuredTheta,
+  outcome,
+  onRetry,
+  onTeleport,
+}: {
+  measuredTheta: number;
+  outcome: 0 | 1;
+  onRetry: () => void;
+  onTeleport: (theta: number) => void;
+}) {
+  const prob0 = Math.pow(Math.cos(measuredTheta / 2), 2);
+  const prob1 = Math.pow(Math.sin(measuredTheta / 2), 2);
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,10,0.85)",
+      display: "flex", flexDirection: "column", alignItems: "center",
+      justifyContent: "center", zIndex: 70, padding: 20,
+      overflowY: "auto",
+    }}>
+      <div style={{ fontSize: 11, letterSpacing: "0.4em", color: "rgba(255,255,255,0.4)", marginBottom: 24 }}>
+        QUANTUM STATE COLLAPSE — MISSION DEBRIEF
+      </div>
+
+      <div style={{ display: "flex", gap: 32, marginBottom: 32, flexWrap: "wrap", justifyContent: "center" }}>
+        {/* Before */}
+        <div style={{ ...glass, padding: "24px 28px", minWidth: 220, textAlign: "center" }}>
+          <div style={{ fontSize: 10, letterSpacing: "0.3em", color: "rgba(255,255,255,0.4)", marginBottom: 16 }}>
+            BEFORE MEASUREMENT
+          </div>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <BlochCircle theta={measuredTheta} />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontFamily: "monospace", color: "#4466ff", width: 30 }}>|0⟩</span>
+              <div style={{ flex: 1, height: 5, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+                <div style={{ height: "100%", width: `${prob0 * 100}%`, background: "#4466ff", borderRadius: 3 }} />
+              </div>
+              <span style={{ fontSize: 11, color: "white" }}>{Math.round(prob0 * 100)}%</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 11, fontFamily: "monospace", color: "#aa44cc", width: 30 }}>|1⟩</span>
+              <div style={{ flex: 1, height: 5, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+                <div style={{ height: "100%", width: `${prob1 * 100}%`, background: "#aa44cc", borderRadius: 3 }} />
+              </div>
+              <span style={{ fontSize: 11, color: "white" }}>{Math.round(prob1 * 100)}%</span>
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", lineHeight: 1.5, marginTop: 12 }}>
+            Many possible states.<br />Position encoded the probabilities.
+          </div>
+        </div>
+
+        {/* After */}
+        <div style={{ ...glass, padding: "24px 28px", minWidth: 220, textAlign: "center" }}>
+          <div style={{ fontSize: 10, letterSpacing: "0.3em", color: "rgba(255,255,255,0.4)", marginBottom: 16 }}>
+            AFTER MEASUREMENT
+          </div>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <BlochCircle theta={measuredTheta} outcome={outcome} animate />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontFamily: "monospace", color: "#4466ff", width: 30 }}>|0⟩</span>
+              <div style={{ flex: 1, height: 5, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+                <div style={{ height: "100%", width: outcome === 0 ? "100%" : "0%", background: "#4466ff", borderRadius: 3, transition: "width 1s" }} />
+              </div>
+              <span style={{ fontSize: 11, color: "white" }}>{outcome === 0 ? "100" : "0"}%</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 11, fontFamily: "monospace", color: "#aa44cc", width: 30 }}>|1⟩</span>
+              <div style={{ flex: 1, height: 5, background: "rgba(255,255,255,0.1)", borderRadius: 3 }}>
+                <div style={{ height: "100%", width: outcome === 1 ? "100%" : "0%", background: "#aa44cc", borderRadius: 3, transition: "width 1s" }} />
+              </div>
+              <span style={{ fontSize: 11, color: "white" }}>{outcome === 1 ? "100" : "0"}%</span>
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", lineHeight: 1.5, marginTop: 12 }}>
+            One observed state.<br />All other possibilities collapsed.
+          </div>
+        </div>
+      </div>
+
+      {/* Explanation */}
+      <div style={{ maxWidth: 560, textAlign: "center", marginBottom: 28 }}>
+        <div style={{ fontSize: 16, fontWeight: 300, color: "rgba(255,255,255,0.9)", lineHeight: 1.8, marginBottom: 20 }}>
+          This is quantum state collapse.
+        </div>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.6)", lineHeight: 1.8 }}>
+          The astronaut's position represented the qubit's quantum state.
+          The closer to a pole, the more likely that outcome —
+          but never guaranteed until measured.<br /><br />
+          The measurement did not reveal a pre-existing answer.{" "}
+          <strong style={{ color: "rgba(255,255,255,0.85)" }}>It created one.</strong>
+        </div>
+      </div>
+
+      {/* Key principle */}
+      <div style={{
+        ...glass,
+        padding: "16px 28px", marginBottom: 32, textAlign: "center",
+        borderColor: "rgba(255,255,255,0.2)",
+      }}>
+        <div style={{ fontSize: 14, color: "rgba(255,255,255,0.9)", lineHeight: 1.7 }}>
+          The astronaut did not choose the pole.<br />
+          <strong>The measurement did.</strong>
+        </div>
+      </div>
+
+      {/* Try again */}
+      <button
+        onClick={onRetry}
+        style={{
+          ...glass,
+          padding: "12px 28px", cursor: "pointer", fontSize: 14,
+          letterSpacing: "0.2em", marginBottom: 16, border: "1px solid rgba(255,255,255,0.25)",
+        }}
+      >
+        Try Again — New Position
+      </button>
+
+      <div style={{ display: "flex", gap: 12, marginBottom: 20 }}>
+        {[
+          { label: "Near North Pole", theta: 0.3 },
+          { label: "Equator", theta: Math.PI / 2 },
+          { label: "Near South Pole", theta: Math.PI - 0.3 },
+        ].map(({ label, theta }) => (
+          <button
+            key={label}
+            onClick={() => onTeleport(theta)}
+            style={{
+              ...glass,
+              padding: "8px 14px", cursor: "pointer", fontSize: 11,
+              letterSpacing: "0.1em", color: "rgba(255,255,255,0.7)",
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Key map ──────────────────────────────────────────────────────────────────
+const keyMap = [
+  { name: Controls.forward, keys: ["ArrowUp", "KeyW"] },
+  { name: Controls.back, keys: ["ArrowDown", "KeyS"] },
+  { name: Controls.left, keys: ["ArrowLeft", "KeyA"] },
+  { name: Controls.right, keys: ["ArrowRight", "KeyD"] },
+];
+
+// ─── Root App ─────────────────────────────────────────────────────────────────
+export default function App() {
+  const [gameState, setGameState] = useState<GameState>("TAP_TO_BEGIN");
+  const [measuredTheta, setMeasuredTheta] = useState<number | null>(null);
+  const [collapseOutcome, setCollapseOutcome] = useState<0 | 1 | null>(null);
+  const [showFlag, setShowFlag] = useState(false);
+  const [flagPos, setFlagPos] = useState<[number, number, number]>([0, 2.35, 0]);
+  const [measureStep, setMeasureStep] = useState(0);
+  const [showMeasureWarning, setShowMeasureWarning] = useState(false);
+  const [narrationText, setNarrationText] = useState("");
+  const [theta, setTheta] = useState(Math.PI / 3);
+
+  const astronautPos = useRef(new THREE.Vector3(
+    Math.sin(Math.PI / 3) * 2.2,
+    Math.cos(Math.PI / 3) * 2.2,
+    0
+  ));
+  const introTime = useRef(0);
+  const heartbeatInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Update theta every frame from astronaut position
+  useEffect(() => {
+    if (gameState !== "EXPLORATION") return;
+    const interval = setInterval(() => {
+      const pos = astronautPos.current;
+      const t = Math.acos(Math.max(-1, Math.min(1, pos.clone().normalize().y)));
+      setTheta(t);
+    }, 50);
+    return () => clearInterval(interval);
+  }, [gameState]);
+
+  const startMeasure = useCallback(() => {
+    const pos = astronautPos.current;
+    const theta = Math.acos(Math.max(-1, Math.min(1, pos.clone().normalize().y)));
+    setMeasuredTheta(theta);
+    setGameState("MEASURING");
+    setMeasureStep(1);
+
+    // Step 2 narration
+    setTimeout(() => setMeasureStep(2), 1500);
+
+    // Step 3 probability panel
+    setTimeout(() => setMeasureStep(3), 5000);
+
+    // Start heartbeat
+    heartbeatInterval.current = setInterval(heartbeat, 1200);
+
+    // Step 4 collapse
+    setTimeout(() => {
+      setMeasureStep(4);
+      clearInterval(heartbeatInterval.current!);
+      const p0 = Math.pow(Math.cos(theta / 2), 2);
+      const outcome: 0 | 1 = Math.random() < p0 ? 0 : 1;
+      setCollapseOutcome(outcome);
+      setGameState("COLLAPSED");
+      collapseSweep();
+    }, 8000);
+
+    // Flag plant
+    setTimeout(() => {
+      setMeasureStep(5);
+      setShowFlag(true);
+      flagPlantSound();
+      successChord();
+    }, 12000);
+
+    // Show result
+    setTimeout(() => {
+      setGameState("RESULT");
+    }, 15000);
+  }, []);
+
+  const handleRetry = useCallback((teleportTheta?: number) => {
+    const t = teleportTheta ?? Math.PI / 3;
+    astronautPos.current = new THREE.Vector3(
+      Math.sin(t) * 2.2,
+      Math.cos(t) * 2.2,
+      0
+    );
+    setMeasuredTheta(null);
+    setCollapseOutcome(null);
+    setShowFlag(false);
+    setMeasureStep(0);
+    setGameState("EXPLORATION");
+    setNarrationText("Welcome back, Commander. Try a different position. See how the probabilities change.");
+    setTimeout(() => setNarrationText(""), 5000);
+  }, []);
+
+  const handleTap = useCallback(() => {
+    initAudio();
+    setGameState("INTRO");
+    introTime.current = 0;
+  }, []);
+
+  const skipIntro = useCallback(() => {
+    introTime.current = 999;
+    setGameState("EXPLORATION");
+  }, []);
+
+  const handleIntroComplete = useCallback(() => {
+    setGameState("EXPLORATION");
+  }, []);
+
+  // Narration after 8s idle
+  useEffect(() => {
+    if (gameState !== "EXPLORATION") return;
+    const timer = setTimeout(() => {
+      setNarrationText("Take your time, Commander. Your position on this moon matters. Notice the probabilities changing as you walk. When ready... press MEASURE.");
+      setTimeout(() => setNarrationText(""), 8000);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [gameState]);
+
+  const showCanvas = gameState !== "TAP_TO_BEGIN";
+  const isExploring = gameState === "EXPLORATION";
+  const isMeasuring = gameState === "MEASURING" || gameState === "COLLAPSED";
+  const isResult = gameState === "RESULT";
+
+  const updateFlagPos = useCallback(() => {
+    if (collapseOutcome !== null) {
+      setFlagPos([0, collapseOutcome === 0 ? 2.35 : -2.35, 0]);
+    }
+  }, [collapseOutcome]);
+
+  useEffect(() => {
+    if (showFlag) updateFlagPos();
+  }, [showFlag, updateFlagPos]);
+
+  return (
+    <KeyboardControls map={keyMap}>
+      <div style={{ width: "100vw", height: "100vh", background: "#00000a", overflow: "hidden", fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif" }}>
+
+        {/* Tap to begin */}
+        {gameState === "TAP_TO_BEGIN" && <TapToBegin onTap={handleTap} />}
+
+        {/* 3D Canvas */}
+        {showCanvas && (
+          <Suspense fallback={
+            <div style={{ position: "fixed", inset: 0, background: "#00000a", display: "flex", alignItems: "center", justifyContent: "center", color: "white", fontSize: 14, letterSpacing: "0.3em" }}>
+              LOADING QUANTUM MOON...
+            </div>
+          }>
+            <Canvas
+              camera={{ fov: 50, position: [0, 0, 8] }}
+              style={{ position: "fixed", inset: 0 }}
+              gl={{ antialias: true }}
+            >
+              <Scene
+                gameState={gameState}
+                onIntroComplete={handleIntroComplete}
+                astronautPos={astronautPos}
+                introTime={introTime}
+                measuredTheta={measuredTheta}
+                collapseOutcome={collapseOutcome}
+                showFlag={showFlag}
+                flagPos={flagPos}
+              />
+            </Canvas>
+          </Suspense>
+        )}
+
+        {/* Intro HUD */}
+        {gameState === "INTRO" && (
+          <IntroHUDWrapper introTime={introTime} onSkip={skipIntro} />
+        )}
+
+        {/* Exploration HUD */}
+        {isExploring && (
+          <>
+            {/* Mission objective */}
+            <div style={{
+              ...glass,
+              position: "fixed", top: 20, left: "50%", transform: "translateX(-50%)",
+              padding: "10px 20px", textAlign: "center", zIndex: 40,
+            }}>
+              <div style={{ fontSize: 10, letterSpacing: "0.3em", color: "rgba(255,255,255,0.4)", marginBottom: 4 }}>
+                MISSION OBJECTIVE
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 300 }}>Plant the Quantum Flag</div>
+            </div>
+
+            {/* Action buttons */}
+            <div style={{
+              position: "fixed", bottom: 30, left: "50%", transform: "translateX(-50%)",
+              display: "flex", gap: 16, zIndex: 40,
+            }}>
+              <button
+                onClick={() => setShowMeasureWarning(true)}
+                style={{
+                  ...glass,
+                  padding: "12px 24px", cursor: "not-allowed",
+                  fontSize: 13, letterSpacing: "0.15em",
+                  opacity: 0.35, border: "1px solid rgba(255,255,255,0.1)",
+                }}
+              >
+                Plant Flag
+              </button>
+              <button
+                onClick={startMeasure}
+                style={{
+                  ...glass,
+                  padding: "12px 28px", cursor: "pointer",
+                  fontSize: 13, letterSpacing: "0.2em",
+                  border: "1px solid white",
+                  animation: "measurePulse 2s infinite",
+                }}
+              >
+                MEASURE
+              </button>
+            </div>
+
+            {/* Measure warning */}
+            {showMeasureWarning && (
+              <div style={{
+                ...glass,
+                position: "fixed", bottom: 100, left: "50%", transform: "translateX(-50%)",
+                padding: "14px 20px", textAlign: "center", zIndex: 50, maxWidth: 300,
+              }}>
+                <div style={{ fontSize: 12, letterSpacing: "0.2em", marginBottom: 8 }}>MEASUREMENT REQUIRED</div>
+                <div style={{ fontSize: 13, color: "rgba(255,255,255,0.7)" }}>Press MEASURE to observe your quantum state first.</div>
+              </div>
+            )}
+
+            {/* Quantum state HUD */}
+            <QuantumHUD theta={theta} />
+
+            {/* Controls hint */}
+            <div style={{
+              position: "fixed", bottom: 30, left: 20, zIndex: 40,
+              fontSize: 11, color: "rgba(255,255,255,0.3)", lineHeight: 1.8,
+            }}>
+              WASD / Arrow keys to move<br />
+              Mouse drag to orbit camera<br />
+              Scroll to zoom
+            </div>
+
+            {/* Narration */}
+            {narrationText && (
+              <div style={{
+                position: "fixed", bottom: 90, left: "50%", transform: "translateX(-50%)",
+                fontSize: 14, fontWeight: 300, color: "rgba(255,255,255,0.75)",
+                textAlign: "center", maxWidth: 500, zIndex: 40, lineHeight: 1.7,
+              }}>
+                {narrationText}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Measuring HUD */}
+        {isMeasuring && measuredTheta !== null && (
+          <MeasuringHUD
+            measuredTheta={measuredTheta}
+            step={measureStep}
+            collapseOutcome={collapseOutcome}
+          />
+        )}
+
+        {/* Result screen */}
+        {isResult && measuredTheta !== null && collapseOutcome !== null && (
+          <EducationScreen
+            measuredTheta={measuredTheta}
+            outcome={collapseOutcome}
+            onRetry={() => handleRetry()}
+            onTeleport={(t) => handleRetry(t)}
+          />
+        )}
+
+        <style>{`
+          @keyframes measurePulse {
+            0%,100% { box-shadow: 0 0 0 0 rgba(255,255,255,0.3); }
+            50% { box-shadow: 0 0 0 6px rgba(255,255,255,0); }
+          }
+        `}</style>
+      </div>
+    </KeyboardControls>
+  );
+}
+
+// Wrapper to read intro time reactively for HUD
+function IntroHUDWrapper({ introTime, onSkip }: { introTime: React.MutableRefObject<number>; onSkip: () => void }) {
+  const [t, setT] = useState(0);
+  useEffect(() => {
+    const interval = setInterval(() => setT(introTime.current), 100);
+    return () => clearInterval(interval);
+  }, [introTime]);
+  return <IntroHUD t={t} onSkip={onSkip} />;
+}

@@ -1,0 +1,597 @@
+QUANTUM MOON MISSION
+Full Game Specification — Final Build
+
+WHAT YOU ARE BUILDING
+A premium educational 3D web game teaching quantum measurement through experience. The player is a NASA astronaut landing on the Bloch Sphere — a mysterious quantum moon. They walk freely, then press MEASURE, and watch their quantum state collapse to one definite outcome.
+One idea. Taught through feeling, not reading.
+
+TECHNOLOGY STACK
+React 18 (single file component)
+Three.js + React Three Fiber
+@react-three/drei
+CSS inline styles only
+Web Audio API (no sound files)
+No Framer Motion (use CSS transitions)
+No EffectComposer (use emissive materials instead)
+No texture file imports
+All geometry: Three.js primitives only
+Target bundle: under 2MB
+Target FPS: 60 desktop, 30+ mobile
+
+PERFORMANCE RULES — STRICT
+NO bloom post-processing        → use emissive + MeshStandardMaterial instead
+NO imported 3D models           → build everything from primitives
+NO texture image files          → all color in material properties
+NO Framer Motion                → use CSS transitions and useFrame
+NO particle systems             → use Points geometry max 80 points
+Stars: Points geometry 600 max  → one draw call
+useFrame: zero allocations      → reuse all Vector3/Quaternion outside loop
+useMemo: all static geometry    → sphere, grid, platforms, astronaut parts
+Dispose: all geometry+material  → useEffect cleanup
+Mobile detection: if GPU weak   → disable emissive glow, reduce stars to 300
+Suspense + fallback             → show loading screen while Canvas mounts
+
+GAME STATES
+jstype GameState =
+  | 'TAP_TO_BEGIN'
+  | 'INTRO'
+  | 'EXPLORATION'
+  | 'MEASURING'
+  | 'COLLAPSED'
+  | 'RESULT'
+Six screens. One loop. Always returns to EXPLORATION on replay.
+
+SCREEN 1 — TAP TO BEGIN
+Full screen. Color #00000a. No Three.js yet. Pure HTML.
+Center layout:
+◯  ·  ◯     (small SVG orbit icon, white, drawn inline)
+
+Q U A N T U M   M O O N   M I S S I O N
+
+COMMANDER BRIEFING
+
+Tap anywhere to begin your mission.
+
+· · ·  (soft pulsing dots animation, CSS keyframes)
+Typography:
+Title:    48px, weight 100, letter-spacing 0.5em, #ffffff
+Label:    11px, weight 400, letter-spacing 0.4em, rgba(255,255,255,0.4)
+Body:     15px, weight 300, rgba(255,255,255,0.7)
+On tap: create AudioContext (unlocks browser audio), then fade to INTRO.
+This screen must load instantly. No Three.js on this screen.
+
+SCREEN 2 — CINEMATIC INTRO
+Duration: 14 seconds. Always show SKIP button top-right, glassmorphism style.
+All 3D. Camera animates automatically. No player control.
+
+0–4s — EARTH SCENE
+Earth:
+SphereGeometry(1.8, 64, 64)
+MeshPhongMaterial
+  color: #1155aa
+  emissive: #0a2244
+  specular: #4488ff
+  shininess: 80
+Cloud layer (slightly larger sphere over Earth):
+SphereGeometry(1.85, 32, 32)
+MeshPhongMaterial
+  color: #ffffff
+  transparent: true
+  opacity: 0.18
+  depthWrite: false
+Rotates slowly at different speed from Earth
+Atmosphere rim glow:
+SphereGeometry(1.95, 32, 32)
+MeshPhongMaterial
+  color: #3366ff
+  transparent: true
+  opacity: 0.12
+  side: BackSide
+  depthWrite: false
+Stars:
+Points geometry, 600 points
+Randomly distributed on large sphere radius 80
+size: 0.15
+color: #ffffff
+sizeAttenuation: true
+Camera starts at z=8, slowly moves to z=4.
+
+Earth rotates slowly on Y axis.
+HTML overlay fades in over 3D:
+QUANTUM MOON MISSION
+Understanding Quantum Measurement
+Mission Control captions appear at bottom one line at a time:
+Commander...
+Today you will travel to the Quantum Moon.
+Your objective: plant the Quantum Flag.
+
+4–8s — ROCKET LAUNCH
+Rocket (built from primitives, grouped):
+Body:      CylinderGeometry(0.12, 0.14, 1.0, 16)  MeshStandardMaterial white metalness:0.6 roughness:0.3
+Nose:      ConeGeometry(0.12, 0.35, 16)            same material, mounted on top
+Fins x3:   BoxGeometry(0.25, 0.2, 0.04)            rotated 120° apart around base
+Window:    SphereGeometry(0.05, 8, 8)              MeshStandardMaterial color:#88aaff metalness:1.0
+Exhaust:   PointLight color:#ff6600 intensity:0 below engine (animates on during launch)
+Engine glow: SphereGeometry(0.08) emissive:#ff5500 visible only during launch
+Rocket appears beside Earth at t=4s.
+
+Countdown text: 3 ... 2 ... 1 ... LAUNCH
+
+At launch: exhaust PointLight intensity goes 0 → 3.
+
+Rocket moves upward, camera follows.
+
+Earth shrinks below.
+
+Stars stream past (camera moves through star field).
+
+8–11s — THE SPHERE APPEARS
+A grey sphere appears ahead in space.
+SphereGeometry(2.2, 64, 64)
+MeshStandardMaterial
+  color: #888899
+  roughness: 0.85
+  metalness: 0.05
+  emissive: #111122
+  emissiveIntensity: 0.2
+It looks like a real moon. Craters suggested by color variation in emissive.
+Then slowly, at t=9s, glowing grid lines fade in:
+Latitude lines every 30°:  LineSegments  color #4466ff  opacity 0.35
+Longitude lines every 30°: LineSegments  color #7733cc  opacity 0.25
+All lines: transparent, fade in over 2 seconds
+The sphere begins to pulse with soft emissive glow.
+
+Player begins to realize this is not a normal moon.
+
+Do NOT write any label yet.
+
+11–14s — LANDING
+Rocket descends toward sphere surface.
+
+Landing dust: Points geometry 40 points, animate outward radially on touchdown, fade out over 1s.
+Astronaut group fades in on surface (construction below).
+Mission Control:
+Commander. You have arrived.
+Welcome to the Quantum Moon.
+Large text QUANTUM MOON fades in above horizon (HTML overlay), holds 2s, fades out.
+
+Smooth transition to EXPLORATION.
+
+SCREEN 3 — EXPLORATION
+Player controls astronaut on Bloch Sphere surface.
+
+THE BLOCH SPHERE
+SphereGeometry(2.2, 64, 64)
+MeshStandardMaterial
+  color: #0d0d1f
+  roughness: 0.9
+  metalness: 0.1
+  emissive: #111133
+  emissiveIntensity: 0.15
+Grid lines:
+Latitude lines every 30°  color #2233aa  opacity 0.4
+Longitude lines every 30° color #441188  opacity 0.3
+LineSegments, useMemo, never recreated
+North Pole Platform |0⟩:
+CylinderGeometry(0.2, 0.2, 0.04, 32)
+MeshStandardMaterial color:#1133ff emissive:#0022dd emissiveIntensity:1.0
+Pulsing ring: torus that scales 1.0→1.5 and opacity 1→0 on loop, 2s cycle
+Empty flag stand: CylinderGeometry(0.015, 0.015, 0.35) color:#aaaacc
+Label |0⟩ : HTML overlay, always faces camera, white, 14px monospace
+South Pole Platform |1⟩:
+Same construction
+MeshStandardMaterial color:#7722bb emissive:#6611aa emissiveIntensity:1.0
+Label |1⟩
+
+ASTRONAUT CONSTRUCTION
+All Three.js primitives. One group. Positioned on sphere surface.
+Body:      CapsuleGeometry(0.07, 0.18, 8, 16)
+           MeshStandardMaterial white metalness:0.35 roughness:0.6
+
+Head:      SphereGeometry(0.085, 16, 16)  same material
+
+Visor:     SphereGeometry(0.065, 16, 16)
+           MeshStandardMaterial color:#aaccff metalness:1.0 roughness:0.0
+           emissive:#2244ff emissiveIntensity:0.3
+
+Backpack:  BoxGeometry(0.1, 0.13, 0.05)  white same material
+
+Left arm:  CapsuleGeometry(0.025, 0.1)  white
+Right arm: CapsuleGeometry(0.025, 0.1)  white
+Positioning:
+Position = normalize(spherePosition) * (sphereRadius + 0.15)
+Rotation = quaternion from UP vector to sphere surface normal
+Walk animation: gentle bob on Y axis via useFrame sine wave.
+
+LIGHTING
+AmbientLight      color:#0a0a22  intensity:0.8
+PointLight A      position:(6,6,4)    color:#3355ff  intensity:2.0   (blue key — simulates Earth reflection)
+PointLight B      position:(-4,-4,-6) color:#7722cc  intensity:1.2   (purple fill — deep space)
+PointLight C      position:(0,8,0)    color:#ffffff  intensity:0.4   (soft top light)
+FootLight         follows astronaut   color: interpolated blue↔purple by θ   intensity:1.5
+No post-processing. Emissive materials handle all glow effects.
+
+BACKGROUND — EARTH + SPACE
+Earth always visible in background:
+Position: (-6, 2, -15)
+SphereGeometry(2.5, 32, 32)
+MeshPhongMaterial color:#1155aa emissive:#0a2233 specular:#4488ff shininess:60
+Cloud layer same as intro, slowly rotating
+Atmosphere rim same as intro
+Deep space background: scene background color #00000a
+
+Star field: same Points from intro, always visible
+
+LIVE SUPERPOSITION VISUALIZATION
+This is the core visual of the game. Always active during EXPLORATION.
+While astronaut is at polar angle θ:
+P(|0⟩) = cos²(θ/2)   → prob0
+P(|1⟩) = sin²(θ/2)   → prob1
+Show in TWO ways:
+1. Pole Platform Brightness
+North platform emissiveIntensity = 0.3 + (prob0 * 1.5)
+South platform emissiveIntensity = 0.3 + (prob1 * 1.5)
+Updated every frame in useFrame
+Near North → North blazes bright, South dims
+Near South → South blazes bright, North dims
+At equator → both equal brightness
+2. Live HUD — Bottom Right
+┌─────────────────────┐
+│  QUANTUM STATE      │
+│  θ = 67°           │
+│                     │
+│  |0⟩  ████████░░  73% │
+│  |1⟩  ███░░░░░░░  27% │
+└─────────────────────┘
+Updates every frame. Bars are CSS width percentage.
+
+This teaches position = probability silently, before any explanation.
+
+MOVEMENT SYSTEM
+WASD / Arrow Keys → move astronaut along sphere surface
+Mouse drag        → orbit camera around sphere
+Scroll wheel      → zoom in/out (clamp: min 3.5, max 8)
+Mobile:           → virtual joystick bottom-left (32px circle, touch drag)
+Mobile:           → single finger drag = camera orbit
+Movement math:
+js// Convert WASD to surface tangent movement
+const forward = new Vector3()
+const right = new Vector3()
+// forward = cross(surfaceNormal, cameraRight)
+// right = cross(surfaceNormal, forward)
+// newPosition = normalize(position + forward*speed + right*speed) * radius
+Camera:
+Third-person follow
+Offset: behind astronaut 3.5 units, above 1.5 units
+LookAt: astronaut position
+Smooth lerp: 0.08 per frame (not snapping)
+Always shows sphere curvature
+Earth always in background upper-left
+
+HUD SYSTEM
+All HUD: HTML overlays over Canvas. CSS glassmorphism.
+css.glass {
+  background: rgba(255,255,255,0.06);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 14px;
+  color: white;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+}
+Top center — Mission objective:
+MISSION OBJECTIVE
+Plant the Quantum Flag
+Bottom center — Action buttons:
+[ Plant Flag ]    [ MEASURE ]
+Plant Flag: opacity 0.35, cursor not-allowed
+
+MEASURE: white border, soft pulse animation, cursor pointer
+If Plant Flag clicked:
+┌─────────────────────────────┐
+│  MEASUREMENT REQUIRED       │
+│  Press MEASURE to observe   │
+│  your quantum state first.  │
+└─────────────────────────────┘
+Appears for 2.5s then fades.
+Bottom right — Live quantum state (described above)
+Bottom center — Mission Control narration (fades in/out, appears after 8s of no action):
+Take your time, Commander.
+Your position on this moon matters.
+Notice the probabilities changing as you walk.
+When ready... press MEASURE.
+
+SCREEN 4 — MEASURE
+Player presses MEASURE. Store current θ as measuredTheta.
+
+STEP 1 — FREEZE (0–1.5s)
+Everything stops. Controls disabled. Astronaut freezes mid-walk.
+
+Ambient light dims slowly to 0.3.
+
+Music fades to silence.
+
+Heartbeat begins: two sine tones (80Hz + 60Hz, 200ms apart, repeating every 1.2s).
+Text fades in center:
+OBSERVATION INITIATED
+11px, letter-spacing 0.4em, white.
+
+STEP 2 — NARRATION (1.5–5s)
+Sphere emissive increases slowly from 0.15 to 0.5.
+
+Both pole platforms pulse brighter.
+
+Points geometry (60 points) animates upward from sphere surface slowly.
+Mission Control text appears line by line at bottom:
+Until this moment...
+The astronaut existed in many possible states.
+Just like a qubit on the Bloch Sphere.
+Now we observe.
+The act of measurement will force one definite outcome.
+
+STEP 3 — PROBABILITY PANEL (5–8s)
+Calculate:
+jsconst prob0 = Math.pow(Math.cos(measuredTheta / 2), 2)
+const prob1 = Math.pow(Math.sin(measuredTheta / 2), 2)
+Beautiful center panel fades in:
+┌──────────────────────────────────────────────┐
+│            QUANTUM MEASUREMENT               │
+│                                              │
+│   |0⟩  NORTH              |1⟩  SOUTH        │
+│   ████████████░░░░░    ████░░░░░░░░░░░       │
+│        73%                   27%             │
+│                                              │
+│   Position: θ = 67°                         │
+│   P(|0⟩) = cos²(33.5°) = 0.73             │
+│   P(|1⟩) = sin²(33.5°) = 0.27             │
+│                                              │
+│   [small 2D circle showing dot position]    │
+└──────────────────────────────────────────────┘
+Bars animate left to right over 1.5s.
+
+Numbers count up from 0 to final value.
+
+Small 2D Bloch circle: SVG circle, dot placed at correct θ position on circle edge.
+Mission Control:
+Based on your position...
+There is a [73]% chance of North.
+And a [27]% chance of South.
+The universe will now decide.
+North platform brightens. South platform brightens. Sphere between dims.
+
+STEP 4 — COLLAPSE (8–12s)
+Draw outcome:
+jsconst outcome = Math.random() < prob0 ? 0 : 1
+// 0 = North Pole |0⟩
+// 1 = South Pole |1⟩
+Flicker phase (8–9.5s):
+
+Astronaut rapidly flickers between current position and both poles.
+
+10 flickers, each 100ms. Speed of flicker slows gradually. Like a spinning coin landing.
+
+Final flicker settles on outcome pole.
+Slide phase (9.5–12s):
+
+Astronaut smoothly slides across sphere surface to outcome pole.
+
+Path follows great circle arc across sphere surface.
+
+Quantum trail: Line geometry updated each frame, 20 points behind astronaut, opacity fades from back to front.
+
+Camera pulls back smoothly to show whole sphere.
+
+Music swells (rising sine sweep 200Hz → 600Hz over 2.5s).
+Losing pole: emissiveIntensity → 0.1, dims completely.
+
+Winning pole: emissiveIntensity → 3.0, blazes.
+
+STEP 5 — FLAG PLANT (12–15s)
+Astronaut arrives at pole.
+Flag group animates in:
+Pole:     CylinderGeometry(0.012, 0.012, 0.5)  color:#ccccdd
+Flag:     PlaneGeometry(0.3, 0.2, 8, 1)
+          MeshStandardMaterial
+            color: #0022aa
+            emissive: #001166
+            emissiveIntensity: 0.8
+            side: DoubleSide
+Flag logo: white Q symbol + orbit ring (drawn with Lines on flag surface)
+Wave:     sine deformation on flag vertices in useFrame
+Flag unfurls: scale animates from (0,0,1) to (1,1,1) over 0.8s.
+
+Flag plant sound: sharp sine burst 120Hz, 0.3s.
+
+Camera orbits slowly around flag. Stars. Earth in background.
+Mission Control:
+Measurement complete, Commander.
+One definite state has been observed.
+Result appears center:
+RESULT: |0⟩
+or
+RESULT: |1⟩
+72px, weight 100, white. Fades in over 0.5s.
+
+SCREEN 5 — EDUCATION + RESULT
+Fades in over 0.8s after flag plant. Overlays the 3D scene.
+Split layout, side by side:
+
+LEFT — Before Measurement:
+Mini Bloch sphere (SVG circle, not 3D):
+Circle stroke: #334488
+Dot at measuredTheta position: color #ffaa44, radius 5px
+Vertical axis line (North-South)
+Label top: |0⟩  Label bottom: |1⟩
+Probability bars:
+|0⟩  [████████████░░░░░]  73%
+|1⟩  [████░░░░░░░░░░░░░]  27%
+Caption:
+BEFORE MEASUREMENT
+Many possible states.
+Position encoded the probabilities.
+
+RIGHT — After Measurement:
+Same SVG Bloch circle.
+
+Dot animates from measuredTheta position → pole over 1s.
+
+Flag icon at pole.
+
+Rest of circle fades to opacity 0.2.
+Caption:
+AFTER MEASUREMENT
+One observed state.
+All other possibilities collapsed.
+
+Below both panels:
+This is quantum state collapse.
+
+The astronaut's position represented the qubit's quantum state.
+The closer to a pole, the more likely that outcome —
+but never guaranteed until measured.
+
+The measurement did not reveal a pre-existing answer.
+It created one.
+Key principle card (glassmorphism, centered below):
+┌───────────────────────────────────────┐
+│  The astronaut did not choose         │
+│  the pole. The measurement did.       │
+└───────────────────────────────────────┘
+
+SCREEN 6 — TRY AGAIN
+Below education panel:
+[ Try Again — New Position ]
+Three quick-start hint buttons:
+[ Near North Pole ]   [ Equator ]   [ Near South Pole ]
+Each teleports astronaut to that position so player can immediately compare probabilities.
+On Try Again or hint press:
+
+Remove flag
+Move astronaut to new position
+Reset all emissive values
+Return to EXPLORATION state
+Mission Control:
+
+Welcome back, Commander.
+Try a different position.
+See how the probabilities change.
+
+EDUCATIONAL ACCURACY — NON-NEGOTIABLE
+1. NEVER say astronaut "chose" the pole
+   → always: "the measurement determined the outcome"
+
+2. Probability formula must be exact — no approximation:
+   prob0 = Math.pow(Math.cos(theta / 2), 2)
+   prob1 = Math.pow(Math.sin(theta / 2), 2)
+   Always verify: prob0 + prob1 === 1.0
+
+3. Equator θ=π/2 must show exactly 50% / 50%
+   cos²(π/4) = 0.5 ✓  sin²(π/4) = 0.5 ✓
+
+4. Never write "random collapse"
+   → always: "quantum state collapse"
+
+5. Pole brightness must use real probabilities:
+   North emissiveIntensity = 0.3 + prob0 * 1.5
+   South emissiveIntensity = 0.3 + prob1 * 1.5
+
+6. Store measuredTheta at moment MEASURE pressed
+   → show as ghost dot in debrief SVG diagram
+
+7. Live HUD bars must update every frame from current θ
+
+SOUND — WEB AUDIO API ONLY
+Zero sound file imports. All synthesized.
+js// Ambient space drone
+const drone = ctx.createOscillator()
+drone.type = 'sine'
+drone.frequency.value = 55
+const droneGain = ctx.createGain()
+droneGain.gain.value = 0.018
+
+// Heartbeat (call repeatedly during MEASURING)
+function heartbeat(ctx) {
+  const g = ctx.createGain()
+  g.gain.setValueAtTime(0.3, ctx.currentTime)
+  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25)
+  const o = ctx.createOscillator()
+  o.frequency.value = 75
+  o.connect(g).connect(ctx.destination)
+  o.start(); o.stop(ctx.currentTime + 0.25)
+  setTimeout(() => {
+    // second thud
+    const g2 = ctx.createGain()
+    g2.gain.setValueAtTime(0.2, ctx.currentTime)
+    g2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2)
+    const o2 = ctx.createOscillator()
+    o2.frequency.value = 60
+    o2.connect(g2).connect(ctx.destination)
+    o2.start(); o2.stop(ctx.currentTime + 0.2)
+  }, 200)
+}
+
+// Collapse sweep
+function collapseSweep(ctx) {
+  const o = ctx.createOscillator()
+  const g = ctx.createGain()
+  o.frequency.setValueAtTime(150, ctx.currentTime)
+  o.frequency.linearRampToValueAtTime(700, ctx.currentTime + 2.5)
+  g.gain.setValueAtTime(0.2, ctx.currentTime)
+  g.gain.linearRampToValueAtTime(0, ctx.currentTime + 2.5)
+  o.connect(g).connect(ctx.destination)
+  o.start(); o.stop(ctx.currentTime + 2.5)
+}
+
+// Success chord
+function successChord(ctx) {
+  [261.6, 329.6, 392.0].forEach((freq, i) => {
+    const o = ctx.createOscillator()
+    const g = ctx.createGain()
+    g.gain.setValueAtTime(0, ctx.currentTime + i * 0.08)
+    g.gain.linearRampToValueAtTime(0.12, ctx.currentTime + i * 0.08 + 0.1)
+    g.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.8)
+    o.frequency.value = freq
+    o.connect(g).connect(ctx.destination)
+    o.start(ctx.currentTime + i * 0.08)
+    o.stop(ctx.currentTime + 1.8)
+  })
+}
+If AudioContext blocked: show all Mission Control speech as text captions at bottom of screen. Game fully playable with no audio.
+
+FINAL PERFORMANCE CHECKLIST
+✓ No bloom/post-processing      → emissive materials handle all glow
+✓ No imported models            → all Three.js primitives
+✓ No texture images             → all color in material properties
+✓ No Framer Motion              → CSS transitions + useFrame
+✓ Stars: Points 600 max         → 1 draw call
+✓ useFrame: zero allocations    → all vectors declared outside
+✓ useMemo: all static geometry  → never recreated on render
+✓ Dispose on unmount            → no memory leaks
+✓ Mobile: stars → 300, no emissive glow on sphere
+✓ Suspense fallback             → loading screen while Canvas mounts
+✓ AudioContext on tap only      → no autoplay block
+✓ All HUD: HTML over Canvas     → not inside Three.js scene
+✓ SVG for 2D diagrams          → not extra Canvas or Three.js scenes
+
+WHAT THE PLAYER UNDERSTANDS AFTER PLAYING
+1. A qubit exists in many possible states before measurement
+2. The Bloch Sphere represents all possible single-qubit states
+3. Measurement has only two outcomes: |0⟩ or |1⟩
+4. Probability of each outcome depends on position on the sphere
+5. Closer to North → more likely |0⟩, not guaranteed
+6. Closer to South → more likely |1⟩, not guaranteed
+7. Equator = exactly 50/50
+8. Measurement collapses all possibilities to one definite result
+9. The measurement creates the outcome — it does not reveal one
+
+Build this exactly as described. Premium. Calm. Cinematic. Scientifically accurate. Under 2MB.
+
+That's the complete final build prompt. Tight, clean, and ready to paste directly into any AI. Key differences from before:
+
+No bloom — replaced entirely with emissive materials, same visual result, zero GPU cost
+No Framer Motion — CSS transitions do the same job at no bundle cost
+No texture files — everything is material color, saves the biggest MB chunk
+Stars capped at 600 — one draw call, looks identical
+SVG for 2D diagrams — not extra Three.js scenes
+Web Audio synthesized — zero sound file downloads
+Realistic Earth — cloud layer + atmosphere rim + specular highlight, all from primitives
