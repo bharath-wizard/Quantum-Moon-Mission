@@ -701,8 +701,9 @@ function CameraController({
 
   // Intro travel direction: Earth (origin) → Moon (Bloch sphere at origin, same spot)
   // Rocket arcs from beside Earth → approaching sphere
-  const ROCKET_START = useMemo(() => new THREE.Vector3(1.6, -1.6, 0.5), []);
-  const ROCKET_END   = useMemo(() => new THREE.Vector3(-0.3, 3.5, 2.5), []);
+  // Earth at (0,-5,0), Moon at origin — rocket flies UP from Earth toward Moon
+  const ROCKET_START = useMemo(() => new THREE.Vector3(1.5, -4.5, 0.5), []);
+  const ROCKET_END   = useMemo(() => new THREE.Vector3(0, 2.5, 0), []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -737,29 +738,24 @@ function CameraController({
   useFrame((_, dt) => {
     if (gameState === "INTRO") {
       if (introPhase === 0) {
-        // Phase 0: Earth close-up. Camera slightly in front of Earth at origin.
-        camera.position.lerp(new THREE.Vector3(0, 0.5, 5), 0.04);
-        camera.lookAt(0, 0, 0);
+        // Phase 0: Earth close-up. Earth is at (0,-5,0). Camera close below it.
+        camera.position.lerp(new THREE.Vector3(0, -2.5, 5), 0.04);
+        camera.lookAt(0, -5, 0);
       } else if (introPhase === 1) {
-        // Phase 1: Follow rocket. Camera behind+above rocket, looking toward Moon.
+        // Phase 1: Follow rocket. Camera stays to the side so Moon (at origin) is always visible.
+        // Rocket travels from (1.5,-4.5,0.5) → (0,2.5,0). Camera watches from side.
         const rPos = rocketPosRef.current;
-        // Compute travel direction
-        const dir = ROCKET_END.clone().sub(ROCKET_START).normalize();
-        // Camera sits 3 units behind rocket, 1.5 above
-        const camTarget = rPos.clone()
-          .sub(dir.clone().multiplyScalar(3))
-          .add(new THREE.Vector3(0, 1.5, 0));
-        camera.position.lerp(camTarget, 0.06);
-        // Look toward moon position (ahead of rocket)
-        const lookTarget = rPos.clone().add(dir.clone().multiplyScalar(4));
-        camera.lookAt(lookTarget);
+        // Camera to the side of the rocket at same height + a bit forward, looking at Moon (origin)
+        const camTarget = new THREE.Vector3(5, rPos.y + 0.5, 4);
+        camera.position.lerp(camTarget, 0.04);
+        camera.lookAt(0, 0, 0); // always look at Moon at origin
       } else if (introPhase === 2) {
         // Phase 2: Pull back to show the whole Bloch sphere (Moon arrived)
-        camera.position.lerp(new THREE.Vector3(0, 2, 8), 0.03);
+        camera.position.lerp(new THREE.Vector3(0, 2, 8), 0.04);
         camera.lookAt(0, 0, 0);
       } else {
         // Phase 3: Blend to exploration
-        camera.position.lerp(new THREE.Vector3(0, 2, 7), 0.05);
+        camera.position.lerp(new THREE.Vector3(0, 2, 7), 0.06);
         camera.lookAt(0, 0, 0);
       }
       return;
@@ -813,10 +809,12 @@ function PlayerController({
 
     const speed = 0.5;
     const move = new THREE.Vector3();
-    if (keys.forward) move.addScaledVector(_fwd, speed * dt);
-    if (keys.back) move.addScaledVector(_fwd, -speed * dt);
-    if (keys.left) move.addScaledVector(_right, -speed * dt);
-    if (keys.right) move.addScaledVector(_right, speed * dt);
+    // W/S = left/right (equatorial, uses _right axis)
+    // A/D = top/bottom toward poles (meridional, uses _fwd axis)
+    if (keys.forward) move.addScaledVector(_right, speed * dt);   // W = right
+    if (keys.back)    move.addScaledVector(_right, -speed * dt);  // S = left
+    if (keys.left)    move.addScaledVector(_fwd, speed * dt);     // A = toward north pole
+    if (keys.right)   move.addScaledVector(_fwd, -speed * dt);    // D = toward south pole
 
     astronautPos.current = pos.add(move).normalize().multiplyScalar(2.2);
   });
@@ -889,8 +887,9 @@ function Scene({
       if (introPhase === 1) {
         const launchT = Math.min(1, Math.max(0, (t - 4) / 9)); // phase 1 starts at t=4, runs 9s
         rocketRef.current.visible = true;
-        const startX = 1.6, startY = -1.6, startZ = 0.5;
-        const endX = -0.3, endY = 3.5, endZ = 2.5;
+        // Earth is at (0,-5,0). Moon at origin. Rocket flies from beside Earth UP toward Moon surface.
+        const startX = 1.5, startY = -4.5, startZ = 0.5;
+        const endX = 0, endY = 2.5, endZ = 0;
         const ease = launchT * launchT * (3 - 2 * launchT); // smoothstep
         const rx = startX + (endX - startX) * ease;
         const ry = startY + (endY - startY) * ease;
@@ -970,10 +969,10 @@ function Scene({
   });
 
   const showScene = gameState !== "TAP_TO_BEGIN";
-  // showSphere: show Bloch sphere (Moon) only once rocket has arrived (phase 2+)
-  const showSphere = gameState !== "INTRO" || introPhase >= 2;
-  // showIntroEarth: show big close-up Earth during phases 0 and 1 of intro
-  const showIntroEarth = gameState === "INTRO" && introPhase <= 1;
+  // showSphere: Moon visible from phase 1 onward (during rocket flight AND after landing)
+  const showSphere = gameState !== "INTRO" || introPhase >= 1;
+  // showIntroEarth: only during phase 0 (before rocket launches)
+  const showIntroEarth = gameState === "INTRO" && introPhase === 0;
 
   return (
     <>
@@ -990,8 +989,8 @@ function Scene({
           {/* Background Earth (far away during exploration) */}
           {!showIntroEarth && <Earth />}
 
-          {/* Intro: close-up Earth using shader at origin, camera at z=5 makes it fill screen */}
-          {showIntroEarth && <Earth position={[0, 0, 0]} />}
+          {/* Intro: close-up Earth. Positioned below at (0,-5,0), rocket launches from here toward Moon at origin */}
+          {showIntroEarth && <Earth position={[0, -5, 0]} />}
 
           {/* Rocket — bright Saturn-V style: white body, red/orange fins */}
           <group ref={rocketRef} position={[1.6, -1.6, 0.5]} visible={false}>
