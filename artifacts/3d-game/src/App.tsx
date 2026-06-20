@@ -742,13 +742,14 @@ function CameraController({
         camera.position.lerp(new THREE.Vector3(0, -2.5, 5), 0.04);
         camera.lookAt(0, -5, 0);
       } else if (introPhase === 1) {
-        // Phase 1: Follow rocket. Camera stays to the side so Moon (at origin) is always visible.
-        // Rocket travels from (1.5,-4.5,0.5) → (0,2.5,0). Camera watches from side.
+        // Phase 1: Camera locked behind rocket, looking toward Moon at origin.
+        // Rocket travels a Bezier arc: Earth top → swings forward → Moon top.
         const rPos = rocketPosRef.current;
-        // Camera to the side of the rocket at same height + a bit forward, looking at Moon (origin)
-        const camTarget = new THREE.Vector3(5, rPos.y + 0.5, 4);
-        camera.position.lerp(camTarget, 0.04);
-        camera.lookAt(0, 0, 0); // always look at Moon at origin
+        // Camera sits below-and-behind rocket (2 units below, 2.5 units forward), looking ahead
+        const camTarget = new THREE.Vector3(rPos.x, rPos.y - 2.0, rPos.z + 2.5);
+        camera.position.lerp(camTarget, 0.07);
+        // Look slightly ahead of rocket toward Moon
+        camera.lookAt(0, rPos.y + 4, 0);
       } else if (introPhase === 2) {
         // Phase 2: Pull back to show the whole Bloch sphere (Moon arrived)
         camera.position.lerp(new THREE.Vector3(0, 2, 8), 0.04);
@@ -887,20 +888,25 @@ function Scene({
       if (introPhase === 1) {
         const launchT = Math.min(1, Math.max(0, (t - 4) / 9)); // phase 1 starts at t=4, runs 9s
         rocketRef.current.visible = true;
-        // Earth is at (0,-5,0). Moon at origin. Rocket flies from beside Earth UP toward Moon surface.
-        const startX = 1.5, startY = -4.5, startZ = 0.5;
-        const endX = 0, endY = 2.5, endZ = 0;
-        const ease = launchT * launchT * (3 - 2 * launchT); // smoothstep
-        const rx = startX + (endX - startX) * ease;
-        const ry = startY + (endY - startY) * ease;
-        const rz = startZ + (endZ - startZ) * ease;
+        // Quadratic Bezier arc: P0 = Earth top, P1 = control (swings toward camera), P2 = Moon top
+        // Stays outside Moon sphere (radius 2.2) throughout the arc
+        const P0 = { x: 0, y: -2.5, z: 0 };   // Earth's north pole
+        const P1 = { x: 0, y:  0,   z: 5 };   // control point — swings toward camera
+        const P2 = { x: 0, y:  2.5, z: 0 };   // Moon's north pole
+        const u = 1 - launchT;
+        const rx = u*u*P0.x + 2*u*launchT*P1.x + launchT*launchT*P2.x;
+        const ry = u*u*P0.y + 2*u*launchT*P1.y + launchT*launchT*P2.y;
+        const rz = u*u*P0.z + 2*u*launchT*P1.z + launchT*launchT*P2.z;
         rocketRef.current.position.set(rx, ry, rz);
         // Update shared ref so CameraController can follow
         rocketPosRef.current.set(rx, ry, rz);
-        // Tilt rocket nose along travel direction
-        const angle = Math.atan2(endX - startX, endY - startY) * launchT;
-        rocketRef.current.rotation.z = -angle * 0.4;
-        rocketRef.current.rotation.x = launchT * 0.3;
+        // Bezier tangent: B'(t) = 2*(1-t)*(P1-P0) + 2*t*(P2-P1)
+        const ty = 2*u*(P1.y - P0.y) + 2*launchT*(P2.y - P1.y);
+        const tz = 2*u*(P1.z - P0.z) + 2*launchT*(P2.z - P1.z);
+        const tLen = Math.sqrt(ty*ty + tz*tz) || 1;
+        // Tilt rocket nose in the direction of travel
+        rocketRef.current.rotation.x = Math.atan2(-tz / tLen, ty / tLen);
+        rocketRef.current.rotation.z = 0;
         if (rocketExhaust.current) {
           rocketExhaust.current.intensity = launchT < 0.1 ? launchT * 30 : Math.max(0, 3 - (launchT - 0.8) * 15);
         }
@@ -993,7 +999,7 @@ function Scene({
           {showIntroEarth && <Earth position={[0, -5, 0]} />}
 
           {/* Rocket — bright Saturn-V style: white body, red/orange fins */}
-          <group ref={rocketRef} position={[1.6, -1.6, 0.5]} visible={false}>
+          <group ref={rocketRef} position={[0, -2.5, 0]} visible={false}>
             {/* Main body — bright white with slight cream tint */}
             <mesh>
               <cylinderGeometry args={[0.12, 0.14, 1.0, 16]} />
@@ -1584,12 +1590,13 @@ const keyMap = [
 export default function App() {
   const [gameState, setGameState] = useState<GameState>("TAP_TO_BEGIN");
   const [introPhase, setIntroPhase] = useState(0);
+  const [countdownText, setCountdownText] = useState("");
   const [measuredTheta, setMeasuredTheta] = useState<number | null>(null);
   const [collapseOutcome, setCollapseOutcome] = useState<0 | 1 | null>(null);
   const [showFlag, setShowFlag] = useState(false);
   const [flagPos, setFlagPos] = useState<[number, number, number]>([0, 2.35, 0]);
   const [measureStep, setMeasureStep] = useState(0);
-  const [showMeasureWarning, setShowMeasureWarning] = useState(false);
+  const [showMeasureWarning] = useState(false);
   const [narrationText, setNarrationText] = useState("");
   const [theta, setTheta] = useState(Math.PI / 3);
 
@@ -1639,18 +1646,14 @@ export default function App() {
       collapseSweep();
     }, 8000);
 
-    // Flag plant
+    // Show result — flag planted automatically here
     setTimeout(() => {
       setMeasureStep(5);
       setShowFlag(true);
       flagPlantSound();
       successChord();
-    }, 12000);
-
-    // Show result
-    setTimeout(() => {
       setGameState("RESULT");
-    }, 15000);
+    }, 12000);
   }, []);
 
   const handleRetry = useCallback((teleportTheta?: number) => {
@@ -1672,10 +1675,16 @@ export default function App() {
   const handleTap = useCallback(() => {
     initAudio();
     setIntroPhase(0);
+    setCountdownText("");
     setGameState("INTRO");
     introTime.current = 0;
+    // Countdown during Earth view (phase 0)
+    setTimeout(() => setCountdownText("3"), 1000);
+    setTimeout(() => setCountdownText("2"), 2000);
+    setTimeout(() => setCountdownText("1"), 3000);
+    setTimeout(() => setCountdownText("LAUNCH!"), 3700);
     // Phase 1: Rocket launches at t=4s
-    setTimeout(() => setIntroPhase(1), 4000);
+    setTimeout(() => { setIntroPhase(1); setCountdownText(""); }, 4000);
     // Phase 2: Moon (Bloch Sphere) revealed at t=13s (rocket arriving)
     setTimeout(() => setIntroPhase(2), 13000);
     // Phase 3: Landing complete at t=17s
@@ -1755,6 +1764,22 @@ export default function App() {
           <IntroHUDWrapper introTime={introTime} onSkip={skipIntro} />
         )}
 
+        {/* Countdown overlay */}
+        {gameState === "INTRO" && countdownText && (
+          <div style={{
+            position: "fixed", top: "50%", left: "50%",
+            transform: "translate(-50%, -50%)",
+            fontSize: countdownText === "LAUNCH!" ? 52 : 120,
+            fontWeight: 100, color: "white", zIndex: 60,
+            letterSpacing: countdownText === "LAUNCH!" ? "0.3em" : "0.05em",
+            textShadow: "0 0 40px rgba(255,120,0,0.8), 0 0 80px rgba(255,60,0,0.4)",
+            transition: "font-size 0.15s ease-out",
+            pointerEvents: "none",
+          }}>
+            {countdownText}
+          </div>
+        )}
+
         {/* Exploration HUD */}
         {isExploring && (
           <>
@@ -1775,17 +1800,6 @@ export default function App() {
               position: "fixed", bottom: 30, left: "50%", transform: "translateX(-50%)",
               display: "flex", gap: 16, zIndex: 40,
             }}>
-              <button
-                onClick={() => setShowMeasureWarning(true)}
-                style={{
-                  ...glass,
-                  padding: "12px 24px", cursor: "not-allowed",
-                  fontSize: 13, letterSpacing: "0.15em",
-                  opacity: 0.35, border: "1px solid rgba(255,255,255,0.1)",
-                }}
-              >
-                Plant Flag
-              </button>
               <button
                 onClick={startMeasure}
                 style={{
