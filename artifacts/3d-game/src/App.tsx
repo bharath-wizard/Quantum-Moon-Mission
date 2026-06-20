@@ -115,33 +115,260 @@ function Stars({ count = 600 }: { count?: number }) {
   return <points geometry={geo} material={mat} />;
 }
 
-// ─── Earth ────────────────────────────────────────────────────────────────────
+// ─── Earth (procedural shader) ────────────────────────────────────────────────
+const EARTH_VERT = /* glsl */`
+  varying vec3 vNorm;
+  varying vec3 vPos;
+  void main(){
+    vNorm = normalize(normalMatrix * normal);
+    vPos  = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+  }
+`;
+const EARTH_FRAG = /* glsl */`
+  varying vec3 vNorm;
+  varying vec3 vPos;
+  uniform float uTime;
+
+  float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+  float noise(vec2 p){
+    vec2 i=floor(p); vec2 f=fract(p);
+    f=f*f*(3.0-2.0*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+  }
+  float fbm(vec2 p){
+    float v=0.0,a=0.5;
+    for(int i=0;i<6;i++){v+=a*noise(p);p*=2.1;a*=0.5;}
+    return v;
+  }
+  void main(){
+    vec3 n = normalize(vPos);
+    float lat = asin(clamp(n.y,-1.0,1.0));
+    float lon = atan(n.z, n.x);
+    vec2 uv = vec2((lon/3.14159+1.0)*0.5, (lat/1.5708+1.0)*0.5);
+
+    // Continent mask
+    float cont = fbm(uv*3.2+vec2(1.7,0.9));
+    cont = smoothstep(0.44,0.52,cont);
+
+    // Detail land noise
+    float detail = fbm(uv*9.0+vec2(3.1,2.7));
+
+    // Colors
+    vec3 deepOcean  = vec3(0.03,0.14,0.48);
+    vec3 shallowSea = vec3(0.06,0.28,0.62);
+    float depthN = fbm(uv*2.0);
+    vec3 ocean = mix(deepOcean, shallowSea, depthN*0.6);
+
+    vec3 lowland  = mix(vec3(0.13,0.38,0.09), vec3(0.18,0.42,0.12), detail);
+    vec3 highland = mix(vec3(0.28,0.22,0.10), vec3(0.42,0.32,0.14), detail);
+    float elev = fbm(uv*5.0+vec2(0.5));
+    vec3 land = mix(lowland, highland, smoothstep(0.45,0.65,elev));
+
+    // Desert/sand patches
+    float desert = fbm(uv*4.0+vec2(5.0,1.0));
+    vec3 desertCol = vec3(0.72,0.60,0.28);
+    land = mix(land, desertCol, smoothstep(0.6,0.75,desert)*cont);
+
+    // Ice caps
+    float ice = smoothstep(0.68,0.90,abs(n.y));
+    vec3 iceCol = vec3(0.88,0.93,1.0);
+
+    vec3 col = mix(ocean, land, cont);
+    col = mix(col, iceCol, ice);
+
+    // Lighting from upper-right (fake sun)
+    vec3 lightDir = normalize(vec3(2.0,1.0,1.5));
+    float diff = max(dot(vNorm, lightDir),0.0);
+    float amb  = 0.12;
+
+    // Ocean specular
+    float spec = 0.0;
+    if(cont<0.3){
+      vec3 h = normalize(lightDir + vec3(0,0,1));
+      spec = pow(max(dot(vNorm,h),0.0),80.0)*0.5*(1.0-cont);
+    }
+    // City lights on night side (faint)
+    float night = max(0.0, -dot(vNorm,lightDir));
+    float cityNoise = fbm(uv*12.0+vec2(7.0));
+    float cities = smoothstep(0.65,0.8,cityNoise)*cont*night*0.6;
+
+    col = col*(amb + diff*0.88) + vec3(spec) + vec3(1.0,0.85,0.4)*cities;
+    gl_FragColor = vec4(col,1.0);
+  }
+`;
+
+const CLOUD_VERT = /* glsl */`
+  varying vec3 vPos;
+  uniform float uTime;
+  void main(){
+    vPos = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+  }
+`;
+const CLOUD_FRAG = /* glsl */`
+  varying vec3 vPos;
+  uniform float uTime;
+  float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+  float noise(vec2 p){
+    vec2 i=floor(p); vec2 f=fract(p);
+    f=f*f*(3.0-2.0*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+  }
+  float fbm(vec2 p){
+    float v=0.0,a=0.5;
+    for(int i=0;i<4;i++){v+=a*noise(p);p*=2.0;a*=0.5;}
+    return v;
+  }
+  void main(){
+    vec3 n = normalize(vPos);
+    float lat = asin(clamp(n.y,-1.0,1.0));
+    float lon = atan(n.z, n.x);
+    vec2 uv = vec2((lon/3.14159+1.0)*0.5+uTime*0.004, (lat/1.5708+1.0)*0.5);
+    float cloud = fbm(uv*4.0);
+    float alpha = smoothstep(0.5,0.65,cloud)*0.75;
+    gl_FragColor = vec4(1.0,1.0,1.0,alpha);
+  }
+`;
+
 function Earth({ position = [-6, 2, -15] as [number,number,number], scale = 1 }) {
   const earthRef = useRef<THREE.Mesh>(null);
   const cloudRef = useRef<THREE.Mesh>(null);
+  const earthMat = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader: EARTH_VERT,
+    fragmentShader: EARTH_FRAG,
+    uniforms: { uTime: { value: 0 } },
+  }), []);
+  const cloudMat = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader: CLOUD_VERT,
+    fragmentShader: CLOUD_FRAG,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+  }), []);
 
   useFrame((_, dt) => {
     if (earthRef.current) earthRef.current.rotation.y += dt * 0.05;
     if (cloudRef.current) cloudRef.current.rotation.y += dt * 0.03;
+    earthMat.uniforms.uTime.value += dt;
+    cloudMat.uniforms.uTime.value += dt;
   });
+
+  useEffect(() => () => { earthMat.dispose(); cloudMat.dispose(); }, [earthMat, cloudMat]);
 
   return (
     <group position={position} scale={scale}>
-      <mesh ref={earthRef}>
-        <sphereGeometry args={[2.5, 32, 32]} />
-        <meshPhongMaterial color={0x1155aa} emissive={0x0a2233} specular={0x4488ff} shininess={60} />
+      {/* Earth surface with procedural continents */}
+      <mesh ref={earthRef} material={earthMat}>
+        <sphereGeometry args={[2.5, 64, 64]} />
       </mesh>
-      <mesh ref={cloudRef}>
-        <sphereGeometry args={[2.55, 32, 32]} />
-        <meshPhongMaterial color={0xffffff} transparent opacity={0.18} depthWrite={false} />
+      {/* Procedural clouds */}
+      <mesh ref={cloudRef} material={cloudMat}>
+        <sphereGeometry args={[2.56, 48, 48]} />
       </mesh>
+      {/* Atmosphere rim glow */}
       <mesh>
-        <sphereGeometry args={[2.65, 32, 32]} />
-        <meshPhongMaterial color={0x3366ff} transparent opacity={0.12} side={THREE.BackSide} depthWrite={false} />
+        <sphereGeometry args={[2.68, 32, 32]} />
+        <meshPhongMaterial color={0x3366ff} transparent opacity={0.13} side={THREE.BackSide} depthWrite={false} />
+      </mesh>
+      {/* Outer haze */}
+      <mesh>
+        <sphereGeometry args={[2.75, 24, 24]} />
+        <meshPhongMaterial color={0x4488ff} transparent opacity={0.05} side={THREE.BackSide} depthWrite={false} />
       </mesh>
     </group>
   );
 }
+
+// ─── Moon Shader (Bloch Sphere surface) ──────────────────────────────────────
+const MOON_VERT = /* glsl */`
+  varying vec3 vNorm;
+  varying vec3 vPos;
+  void main(){
+    vNorm = normalize(normalMatrix * normal);
+    vPos  = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+  }
+`;
+const MOON_FRAG = /* glsl */`
+  varying vec3 vNorm;
+  varying vec3 vPos;
+  uniform float uGlow;   // 0..1 driven by emissiveIntensity
+
+  float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123); }
+  float noise(vec2 p){
+    vec2 i=floor(p); vec2 f=fract(p);
+    f=f*f*(3.0-2.0*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+  }
+  float fbm(vec2 p){
+    float v=0.0,a=0.5;
+    for(int i=0;i<5;i++){v+=a*noise(p);p*=2.3;a*=0.45;}
+    return v;
+  }
+
+  // soft circular crater
+  float crater(vec2 uv, vec2 c, float r){
+    float d=length(uv-c)/r;
+    float rim = smoothstep(0.85,1.0,d)-smoothstep(1.0,1.15,d);
+    float bowl= smoothstep(0.0,0.8,d)*smoothstep(0.8,0.0,d)*0.5;
+    return rim*0.4 - bowl*0.25;
+  }
+
+  void main(){
+    vec3 n = normalize(vPos);
+    float lat = asin(clamp(n.y,-1.0,1.0));
+    float lon = atan(n.z, n.x);
+    vec2 uv = vec2((lon/3.14159+1.0)*0.5, (lat/1.5708+1.0)*0.5);
+
+    // Base rocky albedo
+    float base = fbm(uv*4.0+vec2(3.7,1.2));
+    float fine = fbm(uv*14.0+vec2(0.9,5.1));
+    float surf = mix(base, fine, 0.35);
+
+    // Regolith color: warm gray
+    vec3 highland = mix(vec3(0.56,0.54,0.52), vec3(0.68,0.66,0.63), surf);
+    // Dark maria (basalt plains)
+    float mare = fbm(uv*2.5+vec2(4.2,3.1));
+    vec3 maria = mix(vec3(0.30,0.29,0.28), vec3(0.40,0.39,0.37), surf);
+    vec3 col = mix(highland, maria, smoothstep(0.48,0.42,mare));
+
+    // Layer multiple craters at different scales
+    float cr = 0.0;
+    cr += crater(uv, vec2(0.22,0.55), 0.09);
+    cr += crater(uv, vec2(0.70,0.38), 0.13);
+    cr += crater(uv, vec2(0.45,0.72), 0.06);
+    cr += crater(uv, vec2(0.81,0.68), 0.05);
+    cr += crater(uv, vec2(0.12,0.80), 0.07);
+    cr += crater(uv, vec2(0.58,0.22), 0.08);
+    cr += crater(uv, vec2(0.33,0.18), 0.05);
+    cr += crater(uv, vec2(0.75,0.82), 0.04);
+    cr += crater(uv, vec2(0.90,0.50), 0.06);
+    col = clamp(col + vec3(cr)*0.18, 0.0, 1.0);
+
+    // Lighting (two sources: blue key + purple fill, matching scene lights)
+    vec3 blueKey    = normalize(vec3(6.0, 6.0, 4.0));
+    vec3 purpleFill = normalize(vec3(-4.0,-4.0,-6.0));
+    float diffA = max(dot(vNorm, blueKey), 0.0);
+    float diffB = max(dot(vNorm, purpleFill), 0.0) * 0.5;
+    float amb   = 0.10;
+
+    vec3 lightCol = col*(amb + diffA*0.80 + diffB*0.30);
+
+    // Quantum glow overlay (blue-purple tint from pole lights / measurement phase)
+    vec3 glowCol = mix(vec3(0.1,0.2,0.9), vec3(0.45,0.1,0.8), 0.5);
+    lightCol = mix(lightCol, lightCol + glowCol*0.18, uGlow);
+
+    // Subtle limb darkening
+    float limb = pow(max(dot(vNorm, normalize(vec3(0,1,2))),0.0),0.4);
+    lightCol *= (0.7 + 0.3*limb);
+
+    gl_FragColor = vec4(lightCol, 1.0);
+  }
+`;
 
 // ─── Bloch Sphere Grid Lines ───────────────────────────────────────────────────
 function BlochSphereGrid({ radius = 2.2 }) {
@@ -285,7 +512,7 @@ function QuantumFlag({ position }: { position: [number, number, number] }) {
   );
 }
 
-// ─── Astronaut ────────────────────────────────────────────────────────────────
+// ─── Astronaut (improved) ────────────────────────────────────────────────────
 function Astronaut({
   positionRef,
   gameState,
@@ -295,53 +522,151 @@ function Astronaut({
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const bobTime = useRef(0);
+  const leftArmRef = useRef<THREE.Mesh>(null);
+  const rightArmRef = useRef<THREE.Mesh>(null);
 
   useFrame((_, dt) => {
     if (!groupRef.current) return;
     bobTime.current += dt;
-    const bob = gameState === "EXPLORATION" ? Math.sin(bobTime.current * 3) * 0.008 : 0;
+    const walking = gameState === "EXPLORATION";
+    const bob = walking ? Math.sin(bobTime.current * 3) * 0.009 : 0;
+    const armSwing = walking ? Math.sin(bobTime.current * 3) * 0.3 : 0;
+
+    if (leftArmRef.current) leftArmRef.current.rotation.x = armSwing;
+    if (rightArmRef.current) rightArmRef.current.rotation.x = -armSwing;
 
     const pos = positionRef.current;
     const normal = pos.clone().normalize();
-    const spherePos = normal.clone().multiplyScalar(2.2 + 0.15);
-    groupRef.current.position.copy(spherePos.clone().add(new THREE.Vector3(0, bob, 0)));
+    const surfacePos = normal.clone().multiplyScalar(2.2 + 0.18);
+    groupRef.current.position.copy(surfacePos);
+    if (bob !== 0) groupRef.current.position.addScaledVector(normal, bob);
 
     const up = new THREE.Vector3(0, 1, 0);
     const quat = new THREE.Quaternion().setFromUnitVectors(up, normal);
     groupRef.current.quaternion.copy(quat);
   });
 
+  const suitWhite: [string, number, number] = ["#e8eef4", 0.25, 0.65];
+  const suitGray:  [string, number, number] = ["#c5cdd6", 0.3,  0.6];
+  const goldVisor: [string, number, number] = ["#c8900a", 1.0,  0.05];
+
   return (
     <group ref={groupRef}>
-      {/* Body */}
-      <mesh position={[0, 0, 0]}>
-        <capsuleGeometry args={[0.07, 0.18, 8, 16]} />
-        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      {/* ── Legs ── */}
+      <mesh position={[-0.04, -0.17, 0]}>
+        <capsuleGeometry args={[0.038, 0.11, 6, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
       </mesh>
-      {/* Head */}
-      <mesh position={[0, 0.2, 0]}>
-        <sphereGeometry args={[0.085, 16, 16]} />
-        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      <mesh position={[0.04, -0.17, 0]}>
+        <capsuleGeometry args={[0.038, 0.11, 6, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
       </mesh>
-      {/* Visor */}
-      <mesh position={[0, 0.2, 0.06]}>
-        <sphereGeometry args={[0.065, 16, 16]} />
-        <meshStandardMaterial color={0xaaccff} metalness={1.0} roughness={0.0} emissive={0x2244ff} emissiveIntensity={0.3} />
+      {/* Boots */}
+      <mesh position={[-0.04, -0.27, 0.015]}>
+        <boxGeometry args={[0.07, 0.04, 0.09]} />
+        <meshStandardMaterial color="#9aa2aa" metalness={0.4} roughness={0.55} />
       </mesh>
-      {/* Backpack */}
-      <mesh position={[0, 0.02, -0.09]}>
-        <boxGeometry args={[0.1, 0.13, 0.05]} />
-        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      <mesh position={[0.04, -0.27, 0.015]}>
+        <boxGeometry args={[0.07, 0.04, 0.09]} />
+        <meshStandardMaterial color="#9aa2aa" metalness={0.4} roughness={0.55} />
       </mesh>
-      {/* Left arm */}
-      <mesh position={[-0.1, 0.05, 0]} rotation={[0, 0, 0.4]}>
-        <capsuleGeometry args={[0.025, 0.1, 4, 8]} />
-        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+
+      {/* ── Torso ── */}
+      <mesh position={[0, -0.02, 0]}>
+        <capsuleGeometry args={[0.085, 0.14, 8, 16]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
       </mesh>
-      {/* Right arm */}
-      <mesh position={[0.1, 0.05, 0]} rotation={[0, 0, -0.4]}>
-        <capsuleGeometry args={[0.025, 0.1, 4, 8]} />
-        <meshStandardMaterial color={0xffffff} metalness={0.35} roughness={0.6} />
+      {/* Chest panel detail */}
+      <mesh position={[0, 0.02, 0.082]}>
+        <boxGeometry args={[0.1, 0.09, 0.01]} />
+        <meshStandardMaterial color={suitGray[0]} metalness={0.5} roughness={0.4} />
+      </mesh>
+      {/* Chest indicator lights */}
+      <mesh position={[-0.025, 0.035, 0.09]}>
+        <sphereGeometry args={[0.01, 6, 6]} />
+        <meshStandardMaterial color="#00ff88" emissive="#00ff44" emissiveIntensity={1.5} />
+      </mesh>
+      <mesh position={[0.025, 0.035, 0.09]}>
+        <sphereGeometry args={[0.01, 6, 6]} />
+        <meshStandardMaterial color="#ff4400" emissive="#ff2200" emissiveIntensity={1.2} />
+      </mesh>
+
+      {/* ── PLSS Backpack ── */}
+      <mesh position={[0, 0.01, -0.1]}>
+        <boxGeometry args={[0.12, 0.16, 0.07]} />
+        <meshStandardMaterial color={suitGray[0]} metalness={0.35} roughness={0.6} />
+      </mesh>
+      <mesh position={[0, 0.08, -0.12]}>
+        <boxGeometry args={[0.06, 0.04, 0.02]} />
+        <meshStandardMaterial color="#aab4be" metalness={0.5} roughness={0.5} />
+      </mesh>
+
+      {/* ── Shoulders ── */}
+      <mesh position={[-0.115, 0.07, 0]}>
+        <sphereGeometry args={[0.052, 10, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
+      </mesh>
+      <mesh position={[0.115, 0.07, 0]}>
+        <sphereGeometry args={[0.052, 10, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
+      </mesh>
+
+      {/* ── Arms ── */}
+      <mesh ref={leftArmRef} position={[-0.13, -0.04, 0]} rotation={[0.15, 0, 0.25]}>
+        <capsuleGeometry args={[0.033, 0.12, 6, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
+      </mesh>
+      <mesh ref={rightArmRef} position={[0.13, -0.04, 0]} rotation={[0.15, 0, -0.25]}>
+        <capsuleGeometry args={[0.033, 0.12, 6, 10]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={suitWhite[1]} roughness={suitWhite[2]} />
+      </mesh>
+      {/* Gloves */}
+      <mesh position={[-0.148, -0.12, 0.01]}>
+        <sphereGeometry args={[0.033, 8, 8]} />
+        <meshStandardMaterial color="#b0bac4" metalness={0.4} roughness={0.5} />
+      </mesh>
+      <mesh position={[0.148, -0.12, 0.01]}>
+        <sphereGeometry args={[0.033, 8, 8]} />
+        <meshStandardMaterial color="#b0bac4" metalness={0.4} roughness={0.5} />
+      </mesh>
+
+      {/* ── Neck ring ── */}
+      <mesh position={[0, 0.115, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.058, 0.018, 8, 20]} />
+        <meshStandardMaterial color={suitGray[0]} metalness={0.5} roughness={0.4} />
+      </mesh>
+
+      {/* ── Helmet (EMU-style) ── */}
+      {/* Main white shell */}
+      <mesh position={[0, 0.21, 0]}>
+        <sphereGeometry args={[0.1, 20, 20]} />
+        <meshStandardMaterial color={suitWhite[0]} metalness={0.2} roughness={0.7} />
+      </mesh>
+      {/* Gold visor (reflective, convex front) */}
+      <mesh position={[0, 0.215, 0.052]}>
+        <sphereGeometry args={[0.082, 18, 18]} />
+        <meshStandardMaterial
+          color={goldVisor[0]}
+          metalness={goldVisor[1]}
+          roughness={goldVisor[2]}
+          emissive="#3a2000"
+          emissiveIntensity={0.4}
+        />
+      </mesh>
+      {/* Visor inner dark reflection */}
+      <mesh position={[0, 0.215, 0.055]}>
+        <sphereGeometry args={[0.075, 16, 16]} />
+        <meshStandardMaterial color="#0a1830" metalness={1.0} roughness={0.0} transparent opacity={0.7} />
+      </mesh>
+      {/* Helmet visor frame */}
+      <mesh position={[0, 0.215, 0.04]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.075, 0.012, 8, 24]} />
+        <meshStandardMaterial color={suitGray[0]} metalness={0.5} roughness={0.4} />
+      </mesh>
+      {/* Flag patch on shoulder */}
+      <mesh position={[-0.09, 0.07, 0.065]} rotation={[0, -0.7, 0]}>
+        <planeGeometry args={[0.05, 0.03]} />
+        <meshStandardMaterial color="#cc2200" emissive="#550000" emissiveIntensity={0.3} side={THREE.DoubleSide} />
       </mesh>
     </group>
   );
@@ -516,6 +841,14 @@ function Scene({
   const rocketExhaust = useRef<THREE.PointLight>(null);
   const introCompleted = useRef(false);
 
+  // Moon shader material for Bloch Sphere
+  const moonMat = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader: MOON_VERT,
+    fragmentShader: MOON_FRAG,
+    uniforms: { uGlow: { value: 0.0 } },
+  }), []);
+  useEffect(() => () => moonMat.dispose(), [moonMat]);
+
   // Flicker for collapse
   const flickerRef = useRef<{ active: boolean; count: number; timer: number; showing: boolean }>({
     active: false, count: 0, timer: 0, showing: true
@@ -560,10 +893,13 @@ function Scene({
       southEmissiveRef.current += (targetS - southEmissiveRef.current) * 0.1;
     }
 
-    // MEASURING — dim ambient, pulse sphere
-    if (gameState === "MEASURING" && sphereRef.current) {
-      (sphereRef.current.material as THREE.MeshStandardMaterial).emissiveIntensity =
-        0.15 + Math.sin(introTime.current * 2) * 0.1;
+    // MEASURING — pulse moon glow
+    if (gameState === "MEASURING") {
+      moonMat.uniforms.uGlow.value = 0.4 + Math.sin(introTime.current * 2) * 0.3;
+    } else if (gameState === "EXPLORATION") {
+      moonMat.uniforms.uGlow.value *= 0.95; // fade out glow
+    } else if (gameState === "COLLAPSED" || gameState === "RESULT") {
+      moonMat.uniforms.uGlow.value = Math.min(1.0, moonMat.uniforms.uGlow.value + 0.01);
     }
 
     // COLLAPSED — animate astronaut to pole
@@ -662,15 +998,8 @@ function Scene({
           {/* Bloch Sphere */}
           {(gameState !== "INTRO" || introTime.current > 8) && (
             <group>
-              <mesh ref={sphereRef}>
+              <mesh ref={sphereRef} material={moonMat}>
                 <sphereGeometry args={[2.2, 64, 64]} />
-                <meshStandardMaterial
-                  color={0x0d0d1f}
-                  roughness={0.9}
-                  metalness={0.1}
-                  emissive={0x111133}
-                  emissiveIntensity={0.15}
-                />
               </mesh>
               <BlochSphereGrid radius={2.2} />
 
