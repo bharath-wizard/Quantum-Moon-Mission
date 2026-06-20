@@ -684,19 +684,25 @@ enum Controls {
 function CameraController({
   astronautPos,
   gameState,
-  introTime,
+  introPhase,
+  rocketPosRef,
 }: {
   astronautPos: React.MutableRefObject<THREE.Vector3>;
   gameState: GameState;
-  introTime: React.MutableRefObject<number>;
+  introPhase: number;
+  rocketPosRef: React.MutableRefObject<THREE.Vector3>;
 }) {
   const { camera } = useThree();
-  const camPos = useRef(new THREE.Vector3(0, 2, 8));
   const isDragging = useRef(false);
   const lastMouse = useRef({ x: 0, y: 0 });
   const camTheta = useRef(0);
   const camPhi = useRef(0.4);
   const camDist = useRef(5);
+
+  // Intro travel direction: Earth (origin) → Moon (Bloch sphere at origin, same spot)
+  // Rocket arcs from beside Earth → approaching sphere
+  const ROCKET_START = useMemo(() => new THREE.Vector3(1.6, -1.6, 0.5), []);
+  const ROCKET_END   = useMemo(() => new THREE.Vector3(-0.3, 3.5, 2.5), []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -729,22 +735,31 @@ function CameraController({
   }, []);
 
   useFrame((_, dt) => {
-    const t = introTime.current;
-
     if (gameState === "INTRO") {
-      if (t < 4) {
-        // Earth scene — camera at z=8 moving to z=4
-        const z = 8 - t * 1.0;
-        camera.position.lerp(new THREE.Vector3(0, 0, z), 0.05);
+      if (introPhase === 0) {
+        // Phase 0: Earth close-up. Camera slightly in front of Earth at origin.
+        camera.position.lerp(new THREE.Vector3(0, 0.5, 5), 0.04);
         camera.lookAt(0, 0, 0);
-      } else if (t < 8) {
-        // Rocket launch
-        const rocketY = (t - 4) * 2;
-        camera.position.lerp(new THREE.Vector3(2, rocketY + 1, 6), 0.04);
-        camera.lookAt(1, rocketY, 0);
-      } else if (t < 14) {
-        // Approaching Bloch sphere
-        camera.position.lerp(new THREE.Vector3(0, 1, 7), 0.03);
+      } else if (introPhase === 1) {
+        // Phase 1: Follow rocket. Camera behind+above rocket, looking toward Moon.
+        const rPos = rocketPosRef.current;
+        // Compute travel direction
+        const dir = ROCKET_END.clone().sub(ROCKET_START).normalize();
+        // Camera sits 3 units behind rocket, 1.5 above
+        const camTarget = rPos.clone()
+          .sub(dir.clone().multiplyScalar(3))
+          .add(new THREE.Vector3(0, 1.5, 0));
+        camera.position.lerp(camTarget, 0.06);
+        // Look toward moon position (ahead of rocket)
+        const lookTarget = rPos.clone().add(dir.clone().multiplyScalar(4));
+        camera.lookAt(lookTarget);
+      } else if (introPhase === 2) {
+        // Phase 2: Pull back to show the whole Bloch sphere (Moon arrived)
+        camera.position.lerp(new THREE.Vector3(0, 2, 8), 0.03);
+        camera.lookAt(0, 0, 0);
+      } else {
+        // Phase 3: Blend to exploration
+        camera.position.lerp(new THREE.Vector3(0, 2, 7), 0.05);
         camera.lookAt(0, 0, 0);
       }
       return;
@@ -752,9 +767,7 @@ function CameraController({
 
     // EXPLORATION / MEASURING / COLLAPSED
     const aPos = astronautPos.current;
-    const normal = aPos.clone().normalize();
 
-    // Build camera offset behind/above astronaut
     const offset = new THREE.Vector3(
       Math.sin(camPhi.current) * Math.cos(camTheta.current),
       Math.cos(camPhi.current),
@@ -817,6 +830,7 @@ function Scene({
   onIntroComplete,
   astronautPos,
   introTime,
+  introPhase,
   measuredTheta,
   collapseOutcome,
   showFlag,
@@ -826,6 +840,7 @@ function Scene({
   onIntroComplete: () => void;
   astronautPos: React.MutableRefObject<THREE.Vector3>;
   introTime: React.MutableRefObject<number>;
+  introPhase: number;
   measuredTheta: number | null;
   collapseOutcome: 0 | 1 | null;
   showFlag: boolean;
@@ -840,6 +855,8 @@ function Scene({
   const rocketRef = useRef<THREE.Group>(null);
   const rocketExhaust = useRef<THREE.PointLight>(null);
   const introCompleted = useRef(false);
+  // Rocket world position shared with CameraController
+  const rocketPosRef = useRef(new THREE.Vector3(1.6, -1.6, 0.5));
 
   // Moon shader material for Bloch Sphere
   const moonMat = useMemo(() => new THREE.ShaderMaterial({
@@ -866,28 +883,29 @@ function Scene({
       onIntroComplete();
     }
 
-    // Rocket animation during intro — flies from Earth (origin) toward Bloch sphere
+    // Rocket animation during intro — flies from Earth toward Bloch sphere (Moon)
     if (gameState === "INTRO" && rocketRef.current) {
-      if (t >= 4 && t < 13) {
-        const launchT = Math.min(1, (t - 4) / 9); // 0→1 over 9 seconds
+      // introPhase 1 = launch phase (set by App state via setTimeout)
+      if (introPhase === 1) {
+        const launchT = Math.min(1, Math.max(0, (t - 4) / 9)); // phase 1 starts at t=4, runs 9s
         rocketRef.current.visible = true;
-        // Start beside Earth at origin, arc toward where Bloch sphere is (camera view)
         const startX = 1.6, startY = -1.6, startZ = 0.5;
-        // End position: approaching the sphere from below/behind
         const endX = -0.3, endY = 3.5, endZ = 2.5;
-        // Curved arc using ease
         const ease = launchT * launchT * (3 - 2 * launchT); // smoothstep
-        rocketRef.current.position.x = startX + (endX - startX) * ease;
-        rocketRef.current.position.y = startY + (endY - startY) * ease;
-        rocketRef.current.position.z = startZ + (endZ - startZ) * ease;
-        // Tilt rocket nose forward along travel direction
+        const rx = startX + (endX - startX) * ease;
+        const ry = startY + (endY - startY) * ease;
+        const rz = startZ + (endZ - startZ) * ease;
+        rocketRef.current.position.set(rx, ry, rz);
+        // Update shared ref so CameraController can follow
+        rocketPosRef.current.set(rx, ry, rz);
+        // Tilt rocket nose along travel direction
         const angle = Math.atan2(endX - startX, endY - startY) * launchT;
         rocketRef.current.rotation.z = -angle * 0.4;
         rocketRef.current.rotation.x = launchT * 0.3;
         if (rocketExhaust.current) {
-          rocketExhaust.current.intensity = t < 5 ? (t - 4) * 3 : Math.max(0, 3 - (t - 10) * 1.5);
+          rocketExhaust.current.intensity = launchT < 0.1 ? launchT * 30 : Math.max(0, 3 - (launchT - 0.8) * 15);
         }
-      } else if (t < 4 || t >= 13) {
+      } else {
         rocketRef.current.visible = false;
       }
     }
@@ -952,7 +970,10 @@ function Scene({
   });
 
   const showScene = gameState !== "TAP_TO_BEGIN";
-  const showSphere = gameState !== "INTRO" || introTime.current > 8;
+  // showSphere: show Bloch sphere (Moon) only once rocket has arrived (phase 2+)
+  const showSphere = gameState !== "INTRO" || introPhase >= 2;
+  // showIntroEarth: show big close-up Earth during phases 0 and 1 of intro
+  const showIntroEarth = gameState === "INTRO" && introPhase <= 1;
 
   return (
     <>
@@ -966,25 +987,11 @@ function Scene({
       {showScene && (
         <>
           <Stars count={600} />
-          <Earth />
+          {/* Background Earth (far away during exploration) */}
+          {!showIntroEarth && <Earth />}
 
-          {/* Intro: close-up Earth */}
-          {gameState === "INTRO" && introTime.current < 8 && (
-            <group position={[0, 0, 0]}>
-              <mesh>
-                <sphereGeometry args={[1.8, 64, 64]} />
-                <meshPhongMaterial color={0x1155aa} emissive={0x0a2244} specular={0x4488ff} shininess={80} />
-              </mesh>
-              <mesh>
-                <sphereGeometry args={[1.85, 32, 32]} />
-                <meshPhongMaterial color={0xffffff} transparent opacity={0.18} depthWrite={false} />
-              </mesh>
-              <mesh>
-                <sphereGeometry args={[1.95, 32, 32]} />
-                <meshPhongMaterial color={0x3366ff} transparent opacity={0.12} side={THREE.BackSide} depthWrite={false} />
-              </mesh>
-            </group>
-          )}
+          {/* Intro: close-up Earth using shader at origin, camera at z=5 makes it fill screen */}
+          {showIntroEarth && <Earth position={[0, 0, 0]} />}
 
           {/* Rocket — bright Saturn-V style: white body, red/orange fins */}
           <group ref={rocketRef} position={[1.6, -1.6, 0.5]} visible={false}>
@@ -1034,8 +1041,8 @@ function Scene({
             </mesh>
           </group>
 
-          {/* Bloch Sphere */}
-          {(gameState !== "INTRO" || introTime.current > 8) && (
+          {/* Bloch Sphere — Moon. Only visible when rocket arrives (introPhase >= 2) */}
+          {showSphere && (
             <group>
               <mesh ref={sphereRef} material={moonMat}>
                 <sphereGeometry args={[2.2, 64, 64]} />
@@ -1088,7 +1095,7 @@ function Scene({
         </>
       )}
 
-      <CameraController astronautPos={astronautPos} gameState={gameState} introTime={introTime} />
+      <CameraController astronautPos={astronautPos} gameState={gameState} introPhase={introPhase} rocketPosRef={rocketPosRef} />
       <PlayerController
         astronautPos={astronautPos}
         active={gameState === "EXPLORATION"}
@@ -1577,6 +1584,7 @@ const keyMap = [
 // ─── Root App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [gameState, setGameState] = useState<GameState>("TAP_TO_BEGIN");
+  const [introPhase, setIntroPhase] = useState(0);
   const [measuredTheta, setMeasuredTheta] = useState<number | null>(null);
   const [collapseOutcome, setCollapseOutcome] = useState<0 | 1 | null>(null);
   const [showFlag, setShowFlag] = useState(false);
@@ -1664,8 +1672,15 @@ export default function App() {
 
   const handleTap = useCallback(() => {
     initAudio();
+    setIntroPhase(0);
     setGameState("INTRO");
     introTime.current = 0;
+    // Phase 1: Rocket launches at t=4s
+    setTimeout(() => setIntroPhase(1), 4000);
+    // Phase 2: Moon (Bloch Sphere) revealed at t=13s (rocket arriving)
+    setTimeout(() => setIntroPhase(2), 13000);
+    // Phase 3: Landing complete at t=17s
+    setTimeout(() => setIntroPhase(3), 17000);
   }, []);
 
   const skipIntro = useCallback(() => {
@@ -1726,6 +1741,7 @@ export default function App() {
                 onIntroComplete={handleIntroComplete}
                 astronautPos={astronautPos}
                 introTime={introTime}
+                introPhase={introPhase}
                 measuredTheta={measuredTheta}
                 collapseOutcome={collapseOutcome}
                 showFlag={showFlag}
